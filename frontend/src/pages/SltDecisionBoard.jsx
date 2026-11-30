@@ -1376,7 +1376,18 @@ export default function SltDecisionBoard({ canEdit }) {
             onExportDataChange={handleExportDataChange}
           />
         )
-      ) : loading ? (
+      ) : loading && items.length === 0 ? (
+        // Only the very first load shows this full-panel spinner. A reload
+        // triggered by edit/archive/restore/create also flips `loading`
+        // true for a moment, but by then `items` is already populated — so
+        // this branch is skipped and the live DecisionTable below stays
+        // mounted the whole time. Bug fix: before this `items.length === 0`
+        // check, ANY reload swapped this whole branch in, unmounting
+        // DecisionTable and wiping its column filters (workstream/status/
+        // decision type/etc. all live as local state there) — so filtering
+        // the Register then editing one item reset every filter back to
+        // "none selected" the moment you came back. Mirrors the fix already
+        // in place on SltActionTrackerBoard.jsx (`subTab !== "action_register"`).
         <div className="p-3 sm:p-4">
           <div className="flex items-center justify-center gap-3 px-6 py-16">
             <span className="h-2 w-2 animate-pulse rounded-full bg-[#0B3EAF] dark:bg-[#A7D344]" />
@@ -1385,7 +1396,7 @@ export default function SltDecisionBoard({ canEdit }) {
             <p className="ml-2 text-sm font-medium text-slate-600 dark:text-slate-300">Loading…</p>
           </div>
         </div>
-      ) : error ? (
+      ) : error && items.length === 0 ? (
         <div className="p-3 sm:p-4">
           <div className="rounded border border-red-200 bg-red-50 p-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
             {error}

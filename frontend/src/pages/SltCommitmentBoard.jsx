@@ -1199,7 +1199,19 @@ export default function SltCommitmentBoard({ canEdit }) {
         }
       />
 
-      {loading ? (
+      {loading && items.length === 0 ? (
+        // Only the very first load (or the first fetch after flipping
+        // Show Archived, since that swaps to a different dataset) shows
+        // this full-panel spinner. A reload triggered by edit/archive/
+        // restore/create also flips `loading` true for a moment, but by
+        // then `items` is already populated — so this branch is skipped and
+        // CommitmentTable stays mounted the whole time. Bug fix: before this
+        // `items.length === 0` check, any such reload swapped this whole
+        // branch in, unmounting CommitmentTable and wiping its column
+        // filters (owner/RAG/completion/due all live as local state there)
+        // — so filtering the board then editing one item reset every filter
+        // back to "none selected" the moment you came back. Same bug, same
+        // fix, as SltDecisionBoard.jsx's DecisionTable.
         <div className="p-3 sm:p-4">
           <div className="flex items-center justify-center gap-3 px-6 py-16">
             <span className="h-2 w-2 animate-pulse rounded-full bg-[#0B3EAF] dark:bg-[#A7D344]" />
@@ -1208,7 +1220,7 @@ export default function SltCommitmentBoard({ canEdit }) {
             <p className="ml-2 text-sm font-medium text-slate-600 dark:text-slate-300">Loading…</p>
           </div>
         </div>
-      ) : error ? (
+      ) : error && items.length === 0 ? (
         <div className="p-3 sm:p-4">
           <div className="rounded border border-red-200 bg-red-50 p-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
             {error}
