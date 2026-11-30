@@ -79,7 +79,7 @@ const TOP = [
   { name: "Tony Aziz", title: "Chief Executive Officer", photoSrc: orgChartAssetUrl("org-chart/tony-aziz.png") },
   { name: "Sherry Aziz", title: "Chief Finance Officer", photoSrc: "/sherry-aziz.png" },
   { name: "Tom Heliotis", title: "President", photoSrc: orgChartAssetUrl("org-chart/tom-heliotis.png") },
-  { name: "Adam Aziz", title: "Director of Operations", photoSrc: orgChartAssetUrl("org-chart/adam-aziz.png") },
+  { name: "Adam Aziz", title: "Vice President of Operations", photoSrc: orgChartAssetUrl("org-chart/adam-aziz.png") },
 ];
 
 const MID = [
@@ -113,7 +113,7 @@ export default function AqmFacilityOrgChart() {
             <OrgPersonNode compact name="Tony Aziz" title="Chief Executive Officer" photoSrc={orgChartAssetUrl("org-chart/tony-aziz.png")} />
             <OrgPersonNode compact name="Sherry Aziz" title="Chief Finance Officer" photoSrc="/sherry-aziz.png" />
             <OrgPersonNode compact name="Tom Heliotis" title="President" photoSrc={orgChartAssetUrl("org-chart/tom-heliotis.png")} />
-            <OrgPersonNode compact name="Adam Aziz" title="Director of Operations" photoSrc={orgChartAssetUrl("org-chart/adam-aziz.png")} />
+            <OrgPersonNode compact name="Adam Aziz" title="Vice President of Operations" photoSrc={orgChartAssetUrl("org-chart/adam-aziz.png")} />
           </div>
         </div>
 

@@ -1338,6 +1338,203 @@ async function sendGate2DecisionEmail({
   return sendMail({ to, subject, text, html });
 }
 
+/**
+ * Sent to the person who created an NPD request when someone marks its
+ * Gate 3 launch plan complete (every task on the launch plan Complete).
+ * Fired from npdGate3.service.js's markGate3Complete, same fire-and-forget
+ * pattern as the Gate 1/Gate 2 decision emails above. Unlike those two,
+ * there's no approver roster here — Gate 3 has no sign-off round, it's
+ * operational launch tracking, so this is simply the close-out notice.
+ */
+async function sendGate3LaunchCompletedEmail({
+  to,
+  recipientName,
+  completedByName,
+  requestNumber,
+  customerName,
+  productName,
+  requestId,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+
+  const subject = `Launch complete: ${requestNumber} — ${productName}`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    `${completedByName || "Someone"} marked the Gate 3 launch plan complete for your New Product Development request.`,
+    "",
+    `Request: ${requestNumber} — ${productName}`,
+    `Customer: ${customerName || "—"}`,
+    "",
+    `View it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">🚀 Launch complete</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;"><strong>${escapeHtml(completedByName || "Someone")}</strong> marked the Gate 3 launch plan complete for your New Product Development request.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">View request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `${completedByName || "Someone"} marked ${requestNumber}'s launch complete`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
+/**
+ * Sent to whoever is set as a Gate 2 task's "Assigned to" user the moment
+ * every task it depends on is marked Completed — i.e., the task just
+ * became ready to start. Fired from npdGate2.service.js's
+ * notifyDependentsIfUnblocked, same fire-and-forget pattern as the other
+ * Gate 2 emails above. Distinct from those: this is about one TASK inside
+ * the tracker, not the Gate 2 sign-off round as a whole, and there's no
+ * approver roster or decision involved — just "your turn."
+ */
+async function sendGate2TaskReadyEmail({
+  to,
+  recipientName,
+  requestNumber,
+  customerName,
+  productName,
+  taskCode,
+  taskTitle,
+  requestId,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+
+  const subject = `Ready for you: ${taskCode} on ${requestNumber}`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    `A Gate 2 task assigned to you is now ready to start — every task it depends on has been marked Completed.`,
+    "",
+    `Request: ${requestNumber} — ${productName}`,
+    `Customer: ${customerName || "—"}`,
+    `Task: ${taskCode} — ${taskTitle}`,
+    "",
+    `Open it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">A task is ready for you</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;">A Gate 2 task assigned to you is now ready to start — every task it depends on has been marked <strong>Completed</strong>.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskCode)} — ${escapeHtml(taskTitle)}</td></tr>
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Open request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `${taskCode} is ready to start on ${requestNumber}`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
+/**
+ * Sent to whoever is picked as a Gate 2 task's Owner, the moment that
+ * happens — whether on a brand-new task or by changing the Owner on an
+ * existing one. Fired from npdGate2.service.js's notifyGate2OwnerAssigned,
+ * same fire-and-forget pattern as the other Gate 2 emails above. Added
+ * 2026-11-29 when Owner and the old separate "Assigned to (notify)" field
+ * were merged into one real-user Owner field — the person who manages Gate
+ * 2 decides the Owner for each task, and this is how that person finds out.
+ */
+async function sendGate2TaskAssignedEmail({
+  to,
+  recipientName,
+  requestNumber,
+  customerName,
+  productName,
+  taskCode,
+  taskTitle,
+  requestId,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+
+  const subject = `You're the Owner of ${taskCode} on ${requestNumber}`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    `You've been made the Owner of a Gate 2 task — you're responsible for getting it done.`,
+    "",
+    `Request: ${requestNumber} — ${productName}`,
+    `Customer: ${customerName || "—"}`,
+    `Task: ${taskCode} — ${taskTitle}`,
+    "",
+    `Open it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">You're the Owner of a task</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;">You've been made the <strong>Owner</strong> of a Gate 2 task — you're responsible for getting it done.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskCode)} — ${escapeHtml(taskTitle)}</td></tr>
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Open request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `You're now the Owner of ${taskCode} on ${requestNumber}`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
 module.exports = {
   EMAIL_TEMPLATE_VERSION,
   isEmailConfigured,
@@ -1364,4 +1561,7 @@ module.exports = {
   sendSltDecisionEmail,
   sendGate2ReviewRequestedEmail,
   sendGate2DecisionEmail,
+  sendGate2TaskReadyEmail,
+  sendGate2TaskAssignedEmail,
+  sendGate3LaunchCompletedEmail,
 };

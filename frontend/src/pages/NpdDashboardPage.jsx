@@ -8,16 +8,20 @@ import { useAuth } from "../context/AuthContext";
 import { hasAdminGrant } from "../utils/adminAccess";
 import { ADMIN_GRANT_KEYS } from "../constants/adminGrants";
 import NpdRequestBoardTable from "../components/npd/NpdRequestBoardTable";
+import { NpdStatTile } from "../components/npd/npdUi";
 
 // Mirrors the KPI tiles on the source workbook's "Management Dashboard"
 // sheet (Active Projects, Priority 1 count, Total Annual GP$) — computed
 // client-side from the same /npd/requests list the board table already
-// loads, so this needs no new backend endpoint.
+// loads, so this needs no new backend endpoint. Tiles use the colored-ring
+// style shared with Gate 2/3 (see components/npd/npdUi.jsx), part of the
+// 2026-11-24 visual pass.
 function ScorecardKpis({ requests }) {
   const stats = useMemo(() => {
     const priority1 = requests.filter((r) => r.priority_tier === "Priority 1").length;
+    const launched = requests.filter((r) => r.gate3_status === "completed").length;
     const totalGp = requests.reduce((sum, r) => sum + (Number(r.annual_gp_dollars) || 0), 0);
-    return { activeCount: requests.length, priority1, totalGp };
+    return { activeCount: requests.length, priority1, launched, totalGp };
   }, [requests]);
 
   if (requests.length === 0) return null;
@@ -25,20 +29,12 @@ function ScorecardKpis({ requests }) {
   const fmtMoney = (n) =>
     n >= 1000000 ? `$${(n / 1000000).toFixed(1)}M` : n >= 1000 ? `$${(n / 1000).toFixed(0)}K` : `$${Math.round(n)}`;
 
-  const tiles = [
-    { label: "Active Projects", value: stats.activeCount },
-    { label: "Priority 1", value: stats.priority1 },
-    { label: "Total Annual GP$ (scored)", value: fmtMoney(stats.totalGp) },
-  ];
-
   return (
-    <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
-      {tiles.map((t) => (
-        <div key={t.label} className="card p-4 text-center">
-          <div className="text-2xl font-bold tabular-nums text-[#0B3EAF] dark:text-[#A7D344]">{t.value}</div>
-          <div className="mt-1 text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">{t.label}</div>
-        </div>
-      ))}
+    <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+      <NpdStatTile label="Active Projects" value={stats.activeCount} accent="slate" />
+      <NpdStatTile label="Priority 1" value={stats.priority1} accent="rose" />
+      <NpdStatTile label="Launches Complete" value={stats.launched} accent="emerald" />
+      <NpdStatTile label="Total Annual GP$ (scored)" value={fmtMoney(stats.totalGp)} accent="blue" />
     </div>
   );
 }
@@ -77,6 +73,41 @@ function PendingDecisionsPanel({ pending, title }) {
   );
 }
 
+// "Tasks ready for you" (2026-11-24) — a Gate 2 task you're the "Assigned
+// to" notification recipient for, where every task it depends on has just
+// been marked Completed. Same shape of section as PendingDecisionsPanel
+// above, but task-level rather than request-level, so it gets its own small
+// component rather than reusing that one's item layout.
+function ReadyTasksPanel({ tasks }) {
+  if (tasks.length === 0) return null;
+  return (
+    <section className="card border-2 border-[#0B3EAF]/30 p-4 sm:p-6 dark:border-[#A7D344]/30">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-base font-semibold text-[#000000] dark:text-white">Tasks ready for you</h2>
+        <span className="rounded-full bg-[#E02B20] px-2.5 py-0.5 text-xs font-bold text-white">{tasks.length}</span>
+      </div>
+      <ul className="space-y-2">
+        {tasks.map((t) => (
+          <li key={t.id}>
+            <Link
+              to={`/npd/requests/${t.request_id}`}
+              className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-3 text-sm hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900"
+            >
+              <span>
+                <span className="font-mono text-xs font-semibold text-[#0B3EAF] dark:text-[#A7D344]">{t.task_code}</span>{" "}
+                {t.title}
+              </span>
+              <span className="text-xs text-slate-500 dark:text-slate-400">
+                {t.request_number} · {t.product_name} — {t.customer_name}
+              </span>
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export default function NpdDashboardPage() {
   const { user } = useAuth();
   const isAdmin = hasAdminGrant(user, ADMIN_GRANT_KEYS.NPD);
@@ -84,6 +115,7 @@ export default function NpdDashboardPage() {
   const [requests, setRequests] = useState([]);
   const [pending, setPending] = useState([]);
   const [pendingGate2, setPendingGate2] = useState([]);
+  const [readyTasks, setReadyTasks] = useState([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [deletingId, setDeletingId] = useState(null);
@@ -118,10 +150,20 @@ export default function NpdDashboardPage() {
     }
   };
 
+  const loadReadyTasks = async () => {
+    try {
+      const { data } = await api.get("/npd/gate2/my-ready-tasks");
+      setReadyTasks(Array.isArray(data) ? data : []);
+    } catch {
+      setReadyTasks([]);
+    }
+  };
+
   useEffect(() => {
     void load();
     void loadPending();
     void loadPendingGate2();
+    void loadReadyTasks();
   }, []);
 
   useEffect(() => {
@@ -129,6 +171,7 @@ export default function NpdDashboardPage() {
       void load();
       void loadPending();
       void loadPendingGate2();
+      void loadReadyTasks();
     };
     window.addEventListener("agc-npd-changed", onRefresh);
     return () => window.removeEventListener("agc-npd-changed", onRefresh);
@@ -154,7 +197,7 @@ export default function NpdDashboardPage() {
       <div className="flex flex-wrap items-start justify-between gap-3">
         <PageHeader
           title="New Product Development"
-          subtitle="Gate 1 — score and prioritize new-product launch requests."
+          subtitle="Score, approve, and launch new products — Gate 1 through Gate 3."
         />
         <div className="flex flex-wrap gap-2">
           {isAdmin ? (
@@ -184,6 +227,8 @@ export default function NpdDashboardPage() {
       <PendingDecisionsPanel pending={pending} title="Needs my decision" />
 
       <PendingDecisionsPanel pending={pendingGate2} title="Needs my Gate 2 decision" />
+
+      <ReadyTasksPanel tasks={readyTasks} />
 
       <ScorecardKpis requests={requests} />
 

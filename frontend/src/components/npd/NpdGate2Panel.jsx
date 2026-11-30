@@ -8,27 +8,40 @@ import {
   NPD_GATE2_DECISION_OPTIONS,
   npdGate2TaskStatusBadgeClass,
   npdGate2TaskPriorityBadgeClass,
+  npdGate2TaskAccentClass,
   npdGate2TaskBarColor,
   npdGate2DecisionBadge,
 } from "../../constants/npd";
+import { NpdStatTile, NpdAvatarChip, NpdPanelHeader, NpdEmptyState, NpdChevron } from "./npdUi";
 
 const FIELD = "rounded border border-slate-300 px-2 py-1.5 text-sm dark:border-slate-700 dark:bg-slate-900";
 const COMMON_DEPARTMENTS = ["Planning", "Production", "Finance", "Sales", "FSQA", "Packaging / Supply Chain", "Logistics", "Regulatory", "Quality"];
+// Mirrors NON_ADMIN_EDITABLE_FIELDS in npdGate2.service.js exactly — fields a
+// non-admin assignee can still change on a task they're the Owner of.
+// Everything else (title, department, priority, is_milestone, Owner itself,
+// dependencies) is admin-only, same as adding/removing a task entirely.
+// "owner_name" dropped 2026-11-29 — Owner is now the same admin-only
+// real-user field as assigned_user_id (see NpdGate2Panel's Owner select
+// below and the merge comment in npdGate2.service.js).
+const NON_ADMIN_EDITABLE_FIELDS = new Set(["status", "start_date", "end_date", "progress_percent", "notes"]);
 
 // Gate 2 — Action Tracker. Lives as its own tab on the request detail page,
 // fetched/managed independently of the `request` object the other tabs
 // share (tasks live in their own table, not on npd_requests itself — see
-// GET/POST/PUT/DELETE /npd/requests/:id/gate2*). This REPLACES the earlier
-// fixed 8-item readiness checklist with a flexible task list — any number
-// of tasks, each with a free-text owner/department, status, priority,
-// dates, progress %, a dependency on other tasks (enforced server-side:
-// a task can't move to In Progress/Completed while a task it depends on
-// isn't Completed), and a milestone flag — plus a simple Gantt-style
-// timeline, mirroring the source workbook's "Gantt View" tab. The final
-// leadership sign-off section below is unchanged from the first Gate 2
-// build (same Approve/Conditional Approval/Rework/Hold/Reject vocabulary,
-// same reused SLT roster) — only its gating condition changed, from "all 8
-// items Ready/N/A" to "every active task Completed".
+// GET/POST/PUT/DELETE /npd/requests/:id/gate2*). Any number of tasks, each
+// with a free-text owner/department, status, priority, dates, progress %, a
+// dependency on other tasks (enforced server-side: a task can't move to In
+// Progress/Completed while a task it depends on isn't Completed), and a
+// milestone flag — plus a simple Gantt-style timeline, mirroring the source
+// workbook's "Gantt View" tab. The final leadership sign-off section uses
+// the same Approve/Conditional Approval/Rework/Hold/Reject vocabulary and
+// reused SLT roster as Gate 1, gated on "every active task Completed".
+//
+// 2026-11-24: task rows redesigned as collapsible cards (status-colored left
+// accent, owner avatar, badges summarized on one line; click to expand the
+// full edit grid) and stat tiles switched to the colored-ring style used
+// elsewhere in the app, as part of a module-wide visual/UX pass — no change
+// to any handler or endpoint below, purely presentational.
 export default function NpdGate2Panel({ requestId, onRequestChanged }) {
   const { user } = useAuth();
   const [data, setData] = useState(null);
@@ -39,9 +52,11 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
   const [newTitle, setNewTitle] = useState("");
   const [addingTask, setAddingTask] = useState(false);
   const [sltOptions, setSltOptions] = useState([]);
+  const [assignableUsers, setAssignableUsers] = useState([]);
   const [pickedApprovers, setPickedApprovers] = useState([]);
   const [submitting, setSubmitting] = useState(false);
   const [decidingBusy, setDecidingBusy] = useState(false);
+  const [expandedId, setExpandedId] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -60,6 +75,9 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
   useEffect(() => {
     void load();
     api.get("/npd/slt-users").then(({ data }) => setSltOptions(Array.isArray(data) ? data : [])).catch(() => setSltOptions([]));
+    // Owner picker (2026-11-24; became the sole Owner field 2026-11-29) — the
+    // real-user list a Gate 2 Admin picks each task's Owner from.
+    api.get("/npd/gate2/assignable-users").then(({ data }) => setAssignableUsers(Array.isArray(data) ? data : [])).catch(() => setAssignableUsers([]));
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [requestId]);
 
@@ -111,6 +129,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
       const { data: gate2 } = await api.post(`/npd/requests/${requestId}/gate2/tasks`, { title });
       setData(gate2);
       setNewTitle("");
+      setExpandedId(gate2.tasks?.[gate2.tasks.length - 1]?.id ?? null);
     } catch (err) {
       setError(friendlyErrorMessage(err, "Could not add that task."));
     } finally {
@@ -125,6 +144,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
     try {
       const { data: gate2 } = await api.delete(`/npd/requests/${requestId}/gate2/tasks/${task.id}`);
       setData(gate2);
+      setExpandedId((cur) => (cur === task.id ? null : cur));
     } catch (err) {
       setError(friendlyErrorMessage(err, "Could not delete that task."));
     } finally {
@@ -173,7 +193,6 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
     const used = (data?.tasks || []).map((t) => t.department).filter(Boolean);
     return [...new Set([...COMMON_DEPARTMENTS, ...used])];
   }, [data]);
-  const ownerSuggestions = useMemo(() => [...new Set((data?.tasks || []).map((t) => t.owner_name).filter(Boolean))], [data]);
 
   const gantt = useMemo(() => {
     const tasks = (data?.tasks || []).filter((t) => t.start_date && t.end_date);
@@ -182,22 +201,38 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
     const ends = tasks.map((t) => new Date(`${t.end_date}T00:00:00Z`).getTime());
     const min = Math.min(...starts);
     const max = Math.max(...ends);
-    const totalMs = Math.max(max - min, 86400000); // at least 1 day wide
+    // +1 day because each task's own width below treats its end date as
+    // inclusive (end - start + 1 day) — the overall span has to include
+    // that same extra day, or a task ending on the latest date in the
+    // project computes a width that, added to its position, runs past
+    // 100% and spills the bar outside its track (fixed 2026-11-24).
+    const totalMs = Math.max(max - min + 86400000, 86400000); // at least 1 day wide
     return {
       tasks: tasks.map((t) => {
         const s = new Date(`${t.start_date}T00:00:00Z`).getTime();
         const e = new Date(`${t.end_date}T00:00:00Z`).getTime();
-        return {
-          ...t,
-          leftPct: ((s - min) / totalMs) * 100,
-          widthPct: Math.max(((e - s + 86400000) / totalMs) * 100, 1.5),
-        };
+        const leftPct = ((s - min) / totalMs) * 100;
+        const rawWidthPct = ((e - s + 86400000) / totalMs) * 100;
+        // Belt-and-suspenders: even with the fix above, also hard-clamp so
+        // left + width can never exceed 100%, however a future edge case
+        // might compute it.
+        const widthPct = Math.min(Math.max(rawWidthPct, 1.5), 100 - leftPct);
+        return { ...t, leftPct, widthPct };
       }),
       undatedCount: (data?.tasks || []).length - tasks.length,
     };
   }, [data]);
 
-  if (loading) return <section className="card p-4 sm:p-6"><p className="text-sm text-slate-500 dark:text-slate-400">Loading…</p></section>;
+  if (loading) {
+    return (
+      <section className="card flex items-center gap-3 p-6">
+        <span className="h-2 w-2 animate-pulse rounded-full bg-[#0B3EAF] dark:bg-[#A7D344]" />
+        <span className="h-2 w-2 animate-pulse rounded-full bg-[#A7D344] [animation-delay:150ms]" />
+        <span className="h-2 w-2 animate-pulse rounded-full bg-[#0B3EAF] [animation-delay:300ms] dark:bg-[#A7D344]" />
+        <p className="text-sm font-medium text-slate-600 dark:text-slate-300">Loading Gate 2…</p>
+      </section>
+    );
+  }
 
   if (error && !data) {
     return (
@@ -210,12 +245,14 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
 
   if (data.locked) {
     return (
-      <section className="card p-4 sm:p-6">
-        <h2 className="mb-2 text-lg font-semibold text-[#000000] dark:text-white">Gate 2 — Action Tracker</h2>
-        <p className="text-sm text-slate-500 dark:text-slate-400">
-          Gate 2 unlocks once this request's Gate 1 scorecard has been <strong>Approved</strong> by SLT review. Submit it for SLT
-          review on the Overview tab first.
-        </p>
+      <section className="card no-title-underline overflow-hidden p-0">
+        <NpdPanelHeader title="Gate 2 — Action Tracker" subtitle="Locked" />
+        <div className="p-4 sm:p-6">
+          <p className="text-sm text-slate-500 dark:text-slate-400">
+            Gate 2 unlocks once this request's Gate 1 scorecard has been <strong>Approved</strong> by SLT review. Submit it for SLT
+            review on the Overview tab first.
+          </p>
+        </div>
       </section>
     );
   }
@@ -223,6 +260,12 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
   const [decisionLabel, decisionBadgeClass] = npdGate2DecisionBadge(data.gate2_status);
   const myPendingApproval = (data.approvers || []).find((a) => !a.decided_at && Number(a.user_id) === Number(user?.id));
   const { totalTasks, completedCount, averageProgress } = data.summary || { totalTasks: 0, completedCount: 0, averageProgress: 0 };
+  // is_gate2_admin (2026-11-27): full edit/manage control. A non-admin can
+  // still view every task, and edit the handful of fields in
+  // NON_ADMIN_EDITABLE_FIELDS on a task whose own can_edit flag is true
+  // (meaning it's assigned to them) — see canEditField below.
+  const isAdmin = !!data.is_gate2_admin;
+  const canEditField = (task, field) => isAdmin || (task.can_edit && NON_ADMIN_EDITABLE_FIELDS.has(field));
 
   return (
     <div className="space-y-4">
@@ -230,233 +273,308 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
         <div className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">{error}</div>
       ) : null}
 
-      <section className="card p-4 sm:p-6">
-        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
-          <h2 className="text-lg font-semibold text-[#000000] dark:text-white">Gate 2 — Action Tracker</h2>
-          <span className={`rounded-full px-3 py-1 text-xs font-semibold ${decisionBadgeClass}`}>{decisionLabel}</span>
-        </div>
+      <section className="card no-title-underline overflow-hidden p-0">
+        <NpdPanelHeader
+          title="Gate 2 — Action Tracker"
+          subtitle="Any number of tasks, each with an owner, dates, and dependencies that are actually enforced."
+          badge={<span className={`rounded-full px-3 py-1 text-xs font-semibold ${decisionBadgeClass}`}>{decisionLabel}</span>}
+        />
 
-        <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-3">
-          <div className="card p-3 text-center">
-            <div className="text-xl font-bold tabular-nums text-[#0B3EAF] dark:text-[#A7D344]">{totalTasks}</div>
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Total Tasks</div>
+        <div className="p-4 sm:p-6">
+          <div className="mb-4 grid grid-cols-3 gap-3">
+            <NpdStatTile label="Total Tasks" value={totalTasks} accent="slate" />
+            <NpdStatTile label="Completed" value={completedCount} accent="emerald" />
+            <NpdStatTile label="Avg. Progress" value={`${averageProgress}%`} accent="blue" />
           </div>
-          <div className="card p-3 text-center">
-            <div className="text-xl font-bold tabular-nums text-[#0B3EAF] dark:text-[#A7D344]">{completedCount}</div>
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Completed</div>
-          </div>
-          <div className="card p-3 text-center">
-            <div className="text-xl font-bold tabular-nums text-[#0B3EAF] dark:text-[#A7D344]">{averageProgress}%</div>
-            <div className="text-xs font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-400">Average Progress</div>
-          </div>
-        </div>
 
-        <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
-          Anyone with NPD access can add, edit, or reassign a task. A task depending on another can't move to In Progress or
-          Completed until that other task is Completed — set dependencies in the "Depends on" column.
-        </p>
+          <p className="mb-4 text-sm text-slate-500 dark:text-slate-400">
+            {isAdmin
+              ? "As a Gate 2 Admin, you can add, edit, reassign, or remove any task. A task depending on another can't move to In Progress or Completed until that other task is Completed — set dependencies inside a task's details."
+              : "You can view every task here. A task you're the Owner of can be updated (status, dates, progress, notes) — everything else, including who the Owner is, is managed by a Gate 2 Admin."}
+          </p>
 
-        <div className="space-y-3">
-          {(data.tasks || []).map((task) => {
-            const blockingCodes = (task.depends_on || []).filter((d) => d.status !== "completed").map((d) => d.task_code);
-            const otherTasks = (data.tasks || []).filter((t) => t.id !== task.id);
-            return (
-              <div key={task.id} className="rounded border border-slate-200 p-3 dark:border-slate-800">
-                <div className="mb-2 flex flex-wrap items-start justify-between gap-2">
-                  <div className="flex items-center gap-2">
-                    <span className="rounded bg-slate-100 px-1.5 py-0.5 text-xs font-mono font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
-                      {task.task_code}
-                    </span>
-                    {task.is_milestone ? (
-                      <span className="rounded-full bg-purple-100 px-2 py-0.5 text-xs font-semibold text-purple-800 dark:bg-purple-900/40 dark:text-purple-200">
-                        Milestone
-                      </span>
-                    ) : null}
-                    <span className={`rounded-full px-2 py-0.5 text-xs font-semibold ${npdGate2TaskPriorityBadgeClass(task.priority)}`}>
-                      {NPD_GATE2_TASK_PRIORITY_OPTIONS.find((o) => o.value === task.priority)?.label || task.priority}
-                    </span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${npdGate2TaskStatusBadgeClass(task.status)}`}>
-                      {NPD_GATE2_TASK_STATUS_OPTIONS.find((o) => o.value === task.status)?.label || task.status}
-                    </span>
+          {(data.tasks || []).length === 0 ? (
+            <NpdEmptyState title="No tasks on this project yet" subtitle="Add one below to get started." />
+          ) : (
+            <div className="space-y-2">
+              {(data.tasks || []).map((task, taskIndex) => {
+                const blockingCodes = (task.depends_on || []).filter((d) => d.status !== "completed").map((d) => d.task_code);
+                // "Depends on" only ever offers tasks earlier in this list
+                // (2026-11-24, per explicit request — no more hardcoded
+                // dependencies; the user decides each task's dependencies by
+                // hand, picking only from what's already come before it:
+                // task 3 can see task 1–2, task 5 can see task 1–4, and so
+                // on). data.tasks is already ordered by creation order, so
+                // "earlier in the list" here means "created earlier."
+                const priorTasks = (data.tasks || []).slice(0, taskIndex);
+                const isOpen = expandedId === task.id;
+                const statusLabel = NPD_GATE2_TASK_STATUS_OPTIONS.find((o) => o.value === task.status)?.label || task.status;
+                const priorityLabel = NPD_GATE2_TASK_PRIORITY_OPTIONS.find((o) => o.value === task.priority)?.label || task.priority;
+
+                return (
+                  <div
+                    key={task.id}
+                    className={`overflow-hidden rounded-xl border-l-4 border border-slate-200 bg-white shadow-sm transition dark:border-slate-700 dark:bg-[#141414] ${npdGate2TaskAccentClass(
+                      task.status
+                    )}`}
+                  >
                     <button
                       type="button"
-                      onClick={() => deleteTask(task)}
-                      disabled={savingTaskId === task.id}
-                      className="text-xs text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
+                      onClick={() => setExpandedId(isOpen ? null : task.id)}
+                      className="flex w-full flex-wrap items-center gap-2 px-3 py-2.5 text-left transition hover:bg-slate-50 dark:hover:bg-white/5 sm:flex-nowrap"
                     >
-                      Remove
+                      <span className="shrink-0 rounded bg-slate-100 px-1.5 py-0.5 font-mono text-[11px] font-semibold text-slate-600 dark:bg-slate-800 dark:text-slate-300">
+                        {task.task_code}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-sm font-semibold text-slate-900 dark:text-white" title={task.title}>
+                        {task.title}
+                        {task.is_milestone ? <span className="ml-1.5 text-purple-600 dark:text-purple-300" title="Milestone">★</span> : null}
+                      </span>
+                      <NpdAvatarChip name={task.owner_name} />
+                      <span className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold sm:inline ${npdGate2TaskPriorityBadgeClass(task.priority)}`}>
+                        {priorityLabel}
+                      </span>
+                      <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${npdGate2TaskStatusBadgeClass(task.status)}`}>
+                        {statusLabel}
+                      </span>
+                      <span className="hidden shrink-0 text-xs tabular-nums text-slate-500 dark:text-slate-400 sm:inline">{task.progress_percent ?? 0}%</span>
+                      <NpdChevron open={isOpen} />
                     </button>
+                    {blockingCodes.length > 0 ? (
+                      <p className="-mt-1 px-3 pb-2 text-[11px] font-semibold text-amber-700 dark:text-amber-300">
+                        Blocked by {blockingCodes.join(", ")}
+                      </p>
+                    ) : null}
+
+                    {isOpen ? (
+                      <div className="border-t border-slate-100 px-3 py-3 dark:border-white/10">
+                        {isAdmin ? (
+                          <div className="mb-2 flex justify-end">
+                            <button
+                              type="button"
+                              onClick={() => deleteTask(task)}
+                              disabled={savingTaskId === task.id}
+                              className="text-xs font-semibold text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
+                            >
+                              Remove task
+                            </button>
+                          </div>
+                        ) : null}
+
+                        <label className="mb-2 block text-xs">
+                          <span className="mb-1 block text-slate-500 dark:text-slate-400">Task description</span>
+                          <input
+                            type="text"
+                            className={FIELD + " w-full disabled:opacity-60"}
+                            value={editValue(task, "title")}
+                            disabled={!canEditField(task, "title")}
+                            onChange={(e) => setEdit(task.id, "title", e.target.value)}
+                            onBlur={(e) => e.target.value.trim() && saveTask(task.id, { title: e.target.value.trim() })}
+                          />
+                        </label>
+
+                        <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
+                          <label className="text-xs">
+                            <span
+                              className="mb-1 block text-slate-500 dark:text-slate-400"
+                              title="Who's responsible for this task. Only a Gate 2 Admin can set or change it — the person picked gets an email the moment they're made the Owner."
+                            >
+                              Owner
+                            </span>
+                            <select
+                              className={FIELD + " w-full disabled:opacity-60"}
+                              value={task.assigned_user_id ?? ""}
+                              disabled={!canEditField(task, "assigned_user_id")}
+                              onChange={(e) => saveTask(task.id, { assigned_user_id: e.target.value ? Number(e.target.value) : null })}
+                            >
+                              <option value="">Unassigned</option>
+                              {assignableUsers.map((u) => (
+                                <option key={u.id} value={u.id}>{u.name}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="text-xs">
+                            <span className="mb-1 block text-slate-500 dark:text-slate-400">Department</span>
+                            <input
+                              list={`departments-${requestId}`}
+                              type="text"
+                              className={FIELD + " w-full disabled:opacity-60"}
+                              value={editValue(task, "department")}
+                              disabled={!canEditField(task, "department")}
+                              onChange={(e) => setEdit(task.id, "department", e.target.value)}
+                              onBlur={(e) => saveTask(task.id, { department: e.target.value })}
+                            />
+                          </label>
+                          <label className="text-xs">
+                            <span className="mb-1 block text-slate-500 dark:text-slate-400">Priority</span>
+                            <select
+                              className={FIELD + " w-full disabled:opacity-60"}
+                              value={task.priority}
+                              disabled={!canEditField(task, "priority")}
+                              onChange={(e) => saveTask(task.id, { priority: e.target.value })}
+                            >
+                              {NPD_GATE2_TASK_PRIORITY_OPTIONS.map((o) => (
+                                <option key={o.value} value={o.value}>{o.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                          <label className="text-xs">
+                            <span className="mb-1 block text-slate-500 dark:text-slate-400">
+                              Status{blockingCodes.length > 0 ? ` (blocked by ${blockingCodes.join(", ")})` : ""}
+                            </span>
+                            <select
+                              className={FIELD + " w-full disabled:opacity-60"}
+                              value={task.status}
+                              disabled={!canEditField(task, "status")}
+                              onChange={(e) => saveTask(task.id, { status: e.target.value })}
+                            >
+                              {NPD_GATE2_TASK_STATUS_OPTIONS.map((o) => (
+                                <option key={o.value} value={o.value}>{o.label}</option>
+                              ))}
+                            </select>
+                          </label>
+                        </div>
+
+                        <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-4">
+                          <label className="text-xs">
+                            <span className="mb-1 block text-slate-500 dark:text-slate-400">Start date</span>
+                            <input
+                              type="date"
+                              className={FIELD + " w-full disabled:opacity-60"}
+                              value={editValue(task, "start_date")}
+                              disabled={!canEditField(task, "start_date")}
+                              onChange={(e) => setEdit(task.id, "start_date", e.target.value)}
+                              onBlur={(e) => saveTask(task.id, { start_date: e.target.value || null })}
+                            />
+                          </label>
+                          <label className="text-xs">
+                            <span className="mb-1 block text-slate-500 dark:text-slate-400">End date</span>
+                            <input
+                              type="date"
+                              className={FIELD + " w-full disabled:opacity-60"}
+                              value={editValue(task, "end_date")}
+                              disabled={!canEditField(task, "end_date")}
+                              onChange={(e) => setEdit(task.id, "end_date", e.target.value)}
+                              onBlur={(e) => saveTask(task.id, { end_date: e.target.value || null })}
+                            />
+                          </label>
+                          <label className="text-xs">
+                            <span className="mb-1 block text-slate-500 dark:text-slate-400">
+                              Progress {task.duration_days ? `(${task.duration_days}d)` : ""}
+                            </span>
+                            <div className="flex items-center gap-2">
+                              <input
+                                type="number"
+                                min="0"
+                                max="100"
+                                className={FIELD + " w-full disabled:opacity-60"}
+                                value={editValue(task, "progress_percent")}
+                                disabled={!canEditField(task, "progress_percent")}
+                                onChange={(e) => setEdit(task.id, "progress_percent", e.target.value)}
+                                onBlur={(e) => saveTask(task.id, { progress_percent: Number(e.target.value) || 0 })}
+                              />
+                              <span className="text-slate-400">%</span>
+                            </div>
+                          </label>
+                          <label className="flex items-end gap-1.5 text-xs">
+                            <input
+                              type="checkbox"
+                              checked={!!task.is_milestone}
+                              disabled={!canEditField(task, "is_milestone")}
+                              onChange={(e) => saveTask(task.id, { is_milestone: e.target.checked })}
+                            />
+                            <span className="text-slate-500 dark:text-slate-400">Milestone</span>
+                          </label>
+                        </div>
+
+                        <label className="mt-2 block text-xs">
+                          <span className="mb-1 block text-slate-500 dark:text-slate-400">
+                            Depends on{" "}
+                            <span className="font-normal normal-case text-slate-400">
+                              {isAdmin ? "(optional — pick any earlier task, or none)" : "(managed by a Gate 2 Admin)"}
+                            </span>
+                          </span>
+                          {priorTasks.length === 0 ? (
+                            <p className="rounded border border-dashed border-slate-300 px-3 py-2 text-slate-400 dark:border-slate-700">
+                              No earlier tasks yet — this is the first task on the list, so there's nothing for it to depend on.
+                            </p>
+                          ) : (
+                            // A plain checkbox list, not a native <select multiple> (2026-11-26 —
+                            // a native multi-select needs Ctrl/Cmd-click or Shift-click to pick
+                            // more than one option, which isn't obvious and read as "I can only
+                            // select one task." A checkbox toggles with a single click, so
+                            // multi-select is self-evident.
+                            <div className={FIELD + " max-h-40 w-full space-y-1.5 overflow-y-auto"}>
+                              {priorTasks.map((t) => {
+                                const checked = (task.depends_on || []).some((d) => d.id === t.id);
+                                return (
+                                  <label key={t.id} className="flex items-start gap-2 text-xs">
+                                    <input
+                                      type="checkbox"
+                                      className="mt-0.5 shrink-0"
+                                      checked={checked}
+                                      disabled={!isAdmin}
+                                      onChange={(e) => {
+                                        const current = (task.depends_on || []).map((d) => d.id);
+                                        const next = e.target.checked
+                                          ? [...current, t.id]
+                                          : current.filter((id) => id !== t.id);
+                                        saveDependencies(task.id, next);
+                                      }}
+                                    />
+                                    <span>{t.task_code} — {t.title}</span>
+                                  </label>
+                                );
+                              })}
+                            </div>
+                          )}
+                        </label>
+
+                        <label className="mt-2 block text-xs">
+                          <span className="mb-1 block text-slate-500 dark:text-slate-400">Notes</span>
+                          <input
+                            type="text"
+                            className={FIELD + " w-full disabled:opacity-60"}
+                            value={editValue(task, "notes")}
+                            disabled={!canEditField(task, "notes")}
+                            onChange={(e) => setEdit(task.id, "notes", e.target.value)}
+                            onBlur={(e) => saveTask(task.id, { notes: e.target.value })}
+                          />
+                        </label>
+
+                        {savingTaskId === task.id ? <p className="mt-1 text-xs text-slate-400">Saving…</p> : null}
+                      </div>
+                    ) : null}
                   </div>
-                </div>
+                );
+              })}
+            </div>
+          )}
 
-                <label className="mb-2 block text-xs">
-                  <span className="mb-1 block text-slate-500 dark:text-slate-400">Task description</span>
-                  <input
-                    type="text"
-                    className={FIELD + " w-full"}
-                    value={editValue(task, "title")}
-                    onChange={(e) => setEdit(task.id, "title", e.target.value)}
-                    onBlur={(e) => e.target.value.trim() && saveTask(task.id, { title: e.target.value.trim() })}
-                  />
-                </label>
+          <datalist id={`departments-${requestId}`}>
+            {departmentSuggestions.map((d) => <option key={d} value={d} />)}
+          </datalist>
 
-                <div className="grid grid-cols-1 gap-2 sm:grid-cols-4">
-                  <label className="text-xs">
-                    <span className="mb-1 block text-slate-500 dark:text-slate-400">Owner</span>
-                    <input
-                      list={`owners-${requestId}`}
-                      type="text"
-                      className={FIELD + " w-full"}
-                      placeholder="Who's doing this?"
-                      value={editValue(task, "owner_name")}
-                      onChange={(e) => setEdit(task.id, "owner_name", e.target.value)}
-                      onBlur={(e) => saveTask(task.id, { owner_name: e.target.value })}
-                    />
-                  </label>
-                  <label className="text-xs">
-                    <span className="mb-1 block text-slate-500 dark:text-slate-400">Department</span>
-                    <input
-                      list={`departments-${requestId}`}
-                      type="text"
-                      className={FIELD + " w-full"}
-                      value={editValue(task, "department")}
-                      onChange={(e) => setEdit(task.id, "department", e.target.value)}
-                      onBlur={(e) => saveTask(task.id, { department: e.target.value })}
-                    />
-                  </label>
-                  <label className="text-xs">
-                    <span className="mb-1 block text-slate-500 dark:text-slate-400">Priority</span>
-                    <select
-                      className={FIELD + " w-full"}
-                      value={task.priority}
-                      onChange={(e) => saveTask(task.id, { priority: e.target.value })}
-                    >
-                      {NPD_GATE2_TASK_PRIORITY_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>{o.label}</option>
-                      ))}
-                    </select>
-                  </label>
-                  <label className="text-xs">
-                    <span className="mb-1 block text-slate-500 dark:text-slate-400">
-                      Status{blockingCodes.length > 0 ? ` (blocked by ${blockingCodes.join(", ")})` : ""}
-                    </span>
-                    <select
-                      className={FIELD + " w-full"}
-                      value={task.status}
-                      onChange={(e) => saveTask(task.id, { status: e.target.value })}
-                    >
-                      {NPD_GATE2_TASK_STATUS_OPTIONS.map((o) => (
-                        <option key={o.value} value={o.value}>{o.label}</option>
-                      ))}
-                    </select>
-                  </label>
-                </div>
-
-                <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-4">
-                  <label className="text-xs">
-                    <span className="mb-1 block text-slate-500 dark:text-slate-400">Start date</span>
-                    <input
-                      type="date"
-                      className={FIELD + " w-full"}
-                      value={editValue(task, "start_date")}
-                      onChange={(e) => setEdit(task.id, "start_date", e.target.value)}
-                      onBlur={(e) => saveTask(task.id, { start_date: e.target.value || null })}
-                    />
-                  </label>
-                  <label className="text-xs">
-                    <span className="mb-1 block text-slate-500 dark:text-slate-400">End date</span>
-                    <input
-                      type="date"
-                      className={FIELD + " w-full"}
-                      value={editValue(task, "end_date")}
-                      onChange={(e) => setEdit(task.id, "end_date", e.target.value)}
-                      onBlur={(e) => saveTask(task.id, { end_date: e.target.value || null })}
-                    />
-                  </label>
-                  <label className="text-xs">
-                    <span className="mb-1 block text-slate-500 dark:text-slate-400">
-                      Duration {task.duration_days ? `(${task.duration_days}d)` : ""}
-                    </span>
-                    <div className="flex items-center gap-2">
-                      <input
-                        type="number"
-                        min="0"
-                        max="100"
-                        className={FIELD + " w-full"}
-                        value={editValue(task, "progress_percent")}
-                        onChange={(e) => setEdit(task.id, "progress_percent", e.target.value)}
-                        onBlur={(e) => saveTask(task.id, { progress_percent: Number(e.target.value) || 0 })}
-                      />
-                      <span className="text-slate-400">%</span>
-                    </div>
-                  </label>
-                  <label className="flex items-end gap-1.5 text-xs">
-                    <input
-                      type="checkbox"
-                      checked={!!task.is_milestone}
-                      onChange={(e) => saveTask(task.id, { is_milestone: e.target.checked })}
-                    />
-                    <span className="text-slate-500 dark:text-slate-400">Milestone</span>
-                  </label>
-                </div>
-
-                <label className="mt-2 block text-xs">
-                  <span className="mb-1 block text-slate-500 dark:text-slate-400">Depends on</span>
-                  <select
-                    multiple
-                    className={FIELD + " h-20 w-full"}
-                    value={(task.depends_on || []).map((d) => String(d.id))}
-                    onChange={(e) => saveDependencies(task.id, Array.from(e.target.selectedOptions).map((o) => Number(o.value)))}
-                  >
-                    {otherTasks.map((t) => (
-                      <option key={t.id} value={t.id}>{t.task_code} — {t.title.slice(0, 60)}</option>
-                    ))}
-                  </select>
-                </label>
-
-                <label className="mt-2 block text-xs">
-                  <span className="mb-1 block text-slate-500 dark:text-slate-400">Notes</span>
-                  <input
-                    type="text"
-                    className={FIELD + " w-full"}
-                    value={editValue(task, "notes")}
-                    onChange={(e) => setEdit(task.id, "notes", e.target.value)}
-                    onBlur={(e) => saveTask(task.id, { notes: e.target.value })}
-                  />
-                </label>
-
-                {savingTaskId === task.id ? <p className="mt-1 text-xs text-slate-400">Saving…</p> : null}
-              </div>
-            );
-          })}
-        </div>
-
-        <datalist id={`departments-${requestId}`}>
-          {departmentSuggestions.map((d) => <option key={d} value={d} />)}
-        </datalist>
-        <datalist id={`owners-${requestId}`}>
-          {ownerSuggestions.map((o) => <option key={o} value={o} />)}
-        </datalist>
-
-        <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
-          <input
-            type="text"
-            className={FIELD + " flex-1"}
-            placeholder="Add a task…"
-            value={newTitle}
-            onChange={(e) => setNewTitle(e.target.value)}
-            onKeyDown={(e) => e.key === "Enter" && addTask()}
-          />
-          <button
-            type="button"
-            disabled={addingTask || !newTitle.trim()}
-            onClick={addTask}
-            className="rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
-          >
-            {addingTask ? "Adding…" : "+ Add Task"}
-          </button>
+          {isAdmin ? (
+            <div className="mt-3 flex flex-wrap items-center gap-2 border-t border-slate-200 pt-3 dark:border-slate-800">
+              <input
+                type="text"
+                className={FIELD + " flex-1"}
+                placeholder="Add a task…"
+                value={newTitle}
+                onChange={(e) => setNewTitle(e.target.value)}
+                onKeyDown={(e) => e.key === "Enter" && addTask()}
+              />
+              <button
+                type="button"
+                disabled={addingTask || !newTitle.trim()}
+                onClick={addTask}
+                className="btn-primary"
+              >
+                {addingTask ? "Adding…" : "+ Add Task"}
+              </button>
+            </div>
+          ) : null}
         </div>
       </section>
 
@@ -467,9 +585,9 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
             {gantt.tasks.map((t) => (
               <div key={t.id} className="flex items-center gap-2">
                 <span className="w-16 shrink-0 font-mono text-xs text-slate-500 dark:text-slate-400">{t.task_code}</span>
-                <div className="relative h-5 flex-1 rounded bg-slate-100 dark:bg-slate-800">
+                <div className="relative h-5 flex-1 overflow-hidden rounded-full bg-slate-100 dark:bg-slate-800">
                   <div
-                    className="absolute top-0 h-5 rounded"
+                    className="absolute top-0 h-5 rounded-full"
                     style={{ left: `${t.leftPct}%`, width: `${t.widthPct}%`, backgroundColor: npdGate2TaskBarColor(t.status) }}
                     title={`${t.title} (${t.start_date} → ${t.end_date})`}
                   />
@@ -492,10 +610,11 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
         </p>
 
         {(data.approvers || []).length > 0 ? (
-          <ul className="mb-3 space-y-1 text-sm">
+          <ul className="mb-3 space-y-1.5 text-sm">
             {data.approvers.map((a) => (
-              <li key={a.user_id} className="flex items-center justify-between rounded border border-slate-200 px-3 py-1.5 dark:border-slate-800">
-                <span>{a.name} <span className="text-slate-500 dark:text-slate-400">({a.email})</span></span>
+              <li key={a.user_id} className="flex items-center gap-2 rounded-lg border border-slate-200 px-3 py-1.5 dark:border-slate-800">
+                <NpdAvatarChip name={a.name} />
+                <span className="flex-1">{a.name} <span className="text-slate-500 dark:text-slate-400">({a.email})</span></span>
                 <span className="text-xs text-slate-500 dark:text-slate-400">{a.decided_at ? "Responded" : "Awaiting response"}</span>
               </li>
             ))}
@@ -510,7 +629,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                 type="button"
                 disabled={decidingBusy}
                 onClick={() => decide(opt.value)}
-                className={`rounded px-4 py-2 text-sm font-semibold disabled:opacity-60 ${opt.className}`}
+                className={`rounded-full px-4 py-2 text-sm font-semibold disabled:opacity-60 ${opt.className}`}
               >
                 {opt.label}
               </button>
@@ -524,11 +643,13 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
           <p className="text-sm italic text-slate-500 dark:text-slate-400">All tasks above must be Completed before this can be submitted.</p>
         ) : data.gate2_status === "pending_review" ? (
           <p className="text-sm italic text-slate-500 dark:text-slate-400">Already submitted — awaiting a decision.</p>
+        ) : !isAdmin ? (
+          <p className="text-sm italic text-slate-500 dark:text-slate-400">Only a Gate 2 Admin can submit this for sign-off.</p>
         ) : (
           <div className="space-y-2">
             <div className="flex flex-wrap gap-2">
               {sltOptions.map((u) => (
-                <label key={u.user_id} className="flex items-center gap-1.5 rounded border border-slate-200 px-2 py-1 text-xs dark:border-slate-800">
+                <label key={u.user_id} className="flex items-center gap-1.5 rounded-full border border-slate-200 px-2.5 py-1 text-xs dark:border-slate-800">
                   <input type="checkbox" checked={pickedApprovers.includes(u.user_id)} onChange={() => toggleApprover(u.user_id)} />
                   {u.name}
                 </label>
@@ -539,7 +660,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
               type="button"
               disabled={submitting || pickedApprovers.length === 0}
               onClick={submitForReview}
-              className="rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
+              className="btn-primary"
             >
               {submitting ? "Submitting…" : "Submit for Gate 2 sign-off"}
             </button>

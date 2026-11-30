@@ -90,7 +90,7 @@ const LEADERSHIP = [
 ];
 
 const ADAM = {
-  name: "Adam Aziz", title: "Director of Operations",
+  name: "Adam Aziz", title: "Vice President of Operations",
   photoSrc: orgChartAssetUrl("org-chart/adam-aziz.png"),
 };
 

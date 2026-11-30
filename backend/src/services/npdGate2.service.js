@@ -88,21 +88,81 @@ const GATE2_DECISION_LABELS = Object.freeze({
 // Breast", 9 rows, 2 of which were the same plant-capacity step duplicated
 // across 2 plants). Trimmed to one generic plant-capacity step here since a
 // template has to be plant-agnostic; teams can duplicate a task per plant
-// if a launch actually needs that. dependsOn is a list of 0-based indexes
-// into this same array, resolved into real task ids after each is created.
+// if a launch actually needs that.
+//
+// 2026-11-24 — dependsOn removed from every template task (per explicit
+// request: no more hardcoded/auto-seeded dependencies). The 8 starter tasks
+// still seed in, but with zero dependency edges — whoever runs Gate 2
+// decides each task's dependencies by hand from the "Depends on" picker,
+// which only offers tasks earlier in the list (see priorTasks in
+// NpdGate2Panel.jsx, and the matching id-ordering check setTaskDependencies
+// now enforces below).
 const DEFAULT_GATE2_TASK_TEMPLATE = Object.freeze([
   { title: "Define and document the end-to-end project process", department: "Planning", priority: "medium", isMilestone: false, dependsOn: [] },
-  { title: "Confirm the assigned plant has the equipment, labour, and systems to meet the required volume and quality", department: "Production", priority: "medium", isMilestone: false, dependsOn: [0] },
+  { title: "Confirm the assigned plant has the equipment, labour, and systems to meet the required volume and quality", department: "Production", priority: "medium", isMilestone: false, dependsOn: [] },
   { title: "Complete the full cost analysis (raw materials, packaging, labour, overhead, yield loss) and calculate cost per unit and expected margin", department: "Finance", priority: "critical", isMilestone: false, dependsOn: [] },
   { title: "Collect spec requirements from the customer (formulation, packaging, allergen) and send to FSQA for review and confirmation", department: "Sales", priority: "critical", isMilestone: false, dependsOn: [] },
-  { title: "Create the product spec sheet (ingredients, formulation, nutritional/allergen info, physical/micro limits, packaging, labelling, shelf life)", department: "FSQA", priority: "high", isMilestone: true, dependsOn: [3] },
-  { title: "Produce the product sample per the approved process and spec sheet, record formulation/process parameters, and send for review", department: "Production", priority: "critical", isMilestone: false, dependsOn: [1, 2, 4] },
+  { title: "Create the product spec sheet (ingredients, formulation, nutritional/allergen info, physical/micro limits, packaging, labelling, shelf life)", department: "FSQA", priority: "high", isMilestone: true, dependsOn: [] },
+  { title: "Produce the product sample per the approved process and spec sheet, record formulation/process parameters, and send for review", department: "Production", priority: "critical", isMilestone: false, dependsOn: [] },
   { title: "Create the sales order for the sample (customer details, quantity, ship-to address, carrier, requested ship date)", department: "Sales", priority: "high", isMilestone: false, dependsOn: [] },
-  { title: "Obtain formal sample approval from the customer or internal team against the spec sheet, and document feedback or required changes", department: "Sales", priority: "critical", isMilestone: true, dependsOn: [5] },
+  { title: "Obtain formal sample approval from the customer or internal team against the spec sheet, and document feedback or required changes", department: "Sales", priority: "critical", isMilestone: true, dependsOn: [] },
+]);
+
+// Admin-curated starting point for the Owner field's autocomplete (2026-11-27),
+// taken from the source workbook's "Lists" tab Owners column. Purely a seed —
+// once any row exists in npd_gate2_owner_options, admins manage the list from
+// there and this constant is never consulted again. See ensureOwnerOptionsSeeded.
+const DEFAULT_OWNER_OPTIONS = Object.freeze([
+  "AQM / Sierra", "Adam", "Andrew", "Carol", "Casey", "Enid", "Gary", "Harsha",
+  "John", "Manreet", "Matt", "Melissa", "Shameem", "Sone", "Tatiana", "Tom",
 ]);
 
 function isGate1Approved(request) {
   return !!request && request.review_status === "approved";
+}
+
+// ─── Gate 2 Admins (2026-11-27) ─────────────────────────────────────────────
+// Full edit/manage control over Gate 2: add/edit/delete any task, manage
+// dependencies, submit for sign-off. A non-admin with ordinary NPD access
+// can still view every task on every request read-only, and can still edit
+// the handful of fields (status, dates, progress, notes) on a task they're
+// the Owner of — see updateGate2Task below for the exact allowed-fields
+// list. Full admins (ADMIN_GRANT_KEYS.NPD) always count as a Gate 2 Admin
+// too, same bypass convention as everywhere else.
+//
+// "owner_name" dropped from this list 2026-11-29: Owner and "Assigned to"
+// used to be two separate fields (a free-text name, plus an optional real
+// user for notifications only) — merged into one real-user Owner field per
+// Garima's request ("just keep Owner and remove assigned... Gate 2 owner
+// who will manage everything under administration should be able to decide
+// who will be the owner"). So deciding the Owner is admin-only now, same as
+// assigned_user_id always was — see applyCommonTaskFields below, which
+// derives owner_name from the picked user automatically.
+const NON_ADMIN_EDITABLE_FIELDS = new Set(["status", "start_date", "end_date", "progress_percent", "notes"]);
+
+async function isGate2Admin(user) {
+  if (!user) return false;
+  if (canOverride(user)) return true;
+  const row = await db.prepare("SELECT 1 FROM npd_gate2_admins WHERE user_id = ?").get(user.id);
+  return !!row;
+}
+
+async function listGate2Admins() {
+  return db
+    .prepare("SELECT a.user_id, u.name, u.email FROM npd_gate2_admins a JOIN users u ON u.id = a.user_id ORDER BY u.name ASC")
+    .all();
+}
+
+async function addGate2Admin(userId) {
+  const n = Number(userId);
+  if (!Number.isInteger(n) || n < 1) throw httpError(400, "Invalid user.");
+  await db.prepare("INSERT OR IGNORE INTO npd_gate2_admins (user_id) VALUES (?)").run(n);
+  return listGate2Admins();
+}
+
+async function removeGate2Admin(userId) {
+  await db.prepare("DELETE FROM npd_gate2_admins WHERE user_id = ?").run(Number(userId));
+  return listGate2Admins();
 }
 
 function nextTaskCode(existingCodes) {
@@ -223,7 +283,13 @@ async function fetchRequestOrThrow(requestId) {
 
 async function loadTasksWithDependencies(requestId) {
   const tasks = await db
-    .prepare("SELECT * FROM npd_gate2_tasks WHERE request_id = ? AND deleted_at IS NULL ORDER BY id ASC")
+    .prepare(
+      `SELECT t.*, u.name AS assigned_user_name, u.email AS assigned_user_email
+       FROM npd_gate2_tasks t
+       LEFT JOIN users u ON u.id = t.assigned_user_id
+       WHERE t.request_id = ? AND t.deleted_at IS NULL
+       ORDER BY t.id ASC`
+    )
     .all(requestId);
   if (tasks.length === 0) return [];
 
@@ -256,8 +322,17 @@ async function loadTasksWithDependencies(requestId) {
   });
 }
 
+// Real users available to pick as a task's "Assigned to" notification
+// recipient — deliberately NOT admin-gated (same pattern as
+// itTickets.service.js's listAllUsersForBehalfDropdown), since any Gate 2
+// editor should be able to assign a task to any teammate.
+async function listAssignableUsers() {
+  return db.prepare("SELECT id, name, email FROM users ORDER BY name ASC").all();
+}
+
 async function getGate2Status(requestId, user) {
   const request = await fetchRequestOrThrow(requestId);
+  const isAdmin = await isGate2Admin(user);
 
   if (!isGate1Approved(request)) {
     return {
@@ -267,6 +342,7 @@ async function getGate2Status(requestId, user) {
       allCompleted: false,
       gate2_status: null,
       approvers: [],
+      is_gate2_admin: isAdmin,
     };
   }
 
@@ -288,7 +364,10 @@ async function getGate2Status(requestId, user) {
 
   return {
     locked: false,
-    tasks,
+    tasks: tasks.map((t) => ({
+      ...t,
+      can_edit: isAdmin || (t.assigned_user_id != null && Number(t.assigned_user_id) === Number(user?.id)),
+    })),
     summary: { totalTasks, completedCount, averageProgress },
     allCompleted,
     gate2_status: request.gate2_status,
@@ -297,6 +376,7 @@ async function getGate2Status(requestId, user) {
     gate2_decision_by: request.gate2_decision_by,
     gate2_decision_at: request.gate2_decision_at,
     approvers,
+    is_gate2_admin: isAdmin,
   };
 }
 
@@ -317,14 +397,37 @@ async function assertDependenciesSatisfied(requestId, taskId) {
   }
 }
 
-function applyCommonTaskFields(fields, body) {
+async function applyCommonTaskFields(fields, body) {
   if (Object.prototype.hasOwnProperty.call(body, "title")) {
     const title = String(body.title || "").trim();
     if (!title) throw httpError(400, "Task description is required.");
     fields.title = title.slice(0, 1000);
   }
-  if (Object.prototype.hasOwnProperty.call(body, "owner_name")) {
-    fields.owner_name = body.owner_name ? String(body.owner_name).trim().slice(0, 200) : null;
+  // Owner (rebuilt 2026-11-29) — used to be two fields: owner_name (free
+  // text) and a separate "Assigned to" real-user picker that only drove
+  // notifications. Merged into one real-user Owner field per Garima's
+  // request, so picking the Owner now sets BOTH columns together:
+  // assigned_user_id (the real account — still what drives permissions,
+  // "ready for you" emails, and the new "you're the owner now" email below)
+  // and owner_name (kept in sync automatically, read-only derived from the
+  // picked user's name) so every other screen that already displays
+  // owner_name as plain text — avatar chips, the Gantt tab, etc. — keeps
+  // working unchanged. owner_name is no longer settable on its own; a body
+  // that still sends it alone (nothing should, after this change, but kept
+  // defensive) is silently ignored rather than erroring.
+  if (Object.prototype.hasOwnProperty.call(body, "assigned_user_id")) {
+    const raw = body.assigned_user_id;
+    if (raw === null || raw === "" || raw === undefined) {
+      fields.assigned_user_id = null;
+      fields.owner_name = null;
+    } else {
+      const id = Number(raw);
+      if (!Number.isInteger(id) || id <= 0) throw httpError(400, "Invalid owner.");
+      const row = await db.prepare("SELECT id, name FROM users WHERE id = ?").get(id);
+      if (!row) throw httpError(400, "Invalid owner.");
+      fields.assigned_user_id = id;
+      fields.owner_name = row.name || null;
+    }
   }
   if (Object.prototype.hasOwnProperty.call(body, "department")) {
     fields.department = body.department ? String(body.department).trim().slice(0, 150) : null;
@@ -356,11 +459,12 @@ function applyCommonTaskFields(fields, body) {
 async function createGate2Task({ requestId, user, body }) {
   const request = await fetchRequestOrThrow(requestId);
   if (!isGate1Approved(request)) throw httpError(400, "Gate 2 unlocks once this request's Gate 1 review is Approved.");
+  if (!(await isGate2Admin(user))) throw httpError(403, "Only a Gate 2 Admin can add new tasks.");
   await ensureGate2TasksInitialized(request, user);
 
   const body_ = body || {};
-  const fields = { title: "", owner_name: null, department: null, priority: "medium", start_date: null, end_date: null, progress_percent: 0, is_milestone: 0, notes: null };
-  applyCommonTaskFields(fields, body_);
+  const fields = { title: "", owner_name: null, department: null, priority: "medium", start_date: null, end_date: null, progress_percent: 0, is_milestone: 0, notes: null, assigned_user_id: null };
+  await applyCommonTaskFields(fields, body_);
   if (!fields.title) throw httpError(400, "Task description is required.");
 
   let status = "not_started";
@@ -376,8 +480,8 @@ async function createGate2Task({ requestId, user, body }) {
   const result = await db
     .prepare(
       `INSERT INTO npd_gate2_tasks
-         (request_id, task_code, title, owner_name, department, status, priority, start_date, end_date, progress_percent, is_milestone, notes, created_by, updated_by, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+         (request_id, task_code, title, owner_name, department, status, priority, start_date, end_date, progress_percent, is_milestone, notes, assigned_user_id, created_by, updated_by, created_at, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
     )
     .run(
       requestId,
@@ -392,6 +496,7 @@ async function createGate2Task({ requestId, user, body }) {
       fields.progress_percent,
       fields.is_milestone,
       fields.notes,
+      fields.assigned_user_id,
       user.id,
       user.id,
       now,
@@ -417,6 +522,22 @@ async function createGate2Task({ requestId, user, body }) {
     await setTaskDependencies({ requestId, taskId: newTaskId, user, dependsOnTaskIds: body_.depends_on_task_ids, skipStatusRecheck: true });
   }
 
+  // New-owner notification (2026-11-29) — a brand-new task created with an
+  // Owner already picked is just as much "you've been assigned this" as
+  // picking one later on an existing task (see updateGate2Task).
+  if (fields.assigned_user_id) {
+    void notifyGate2OwnerAssigned({
+      requestId,
+      request,
+      taskCode,
+      taskTitle: fields.title,
+      assignedUserId: fields.assigned_user_id,
+      actingUser: user,
+    }).catch((err) => {
+      console.error(`[npd] Gate 2 new-task owner-assigned notification for task ${newTaskId} failed:`, err?.message || err);
+    });
+  }
+
   return getGate2Status(requestId, user);
 }
 
@@ -427,20 +548,39 @@ async function updateGate2Task({ requestId, taskId, user, body }) {
   const task = await db.prepare("SELECT * FROM npd_gate2_tasks WHERE id = ? AND request_id = ? AND deleted_at IS NULL").get(taskId, requestId);
   if (!task) throw httpError(404, "Task not found.");
 
-  const body_ = body || {};
-  const fields = {};
-  applyCommonTaskFields(fields, body_);
+  const isAdmin = await isGate2Admin(user);
+  const isAssignee = task.assigned_user_id != null && Number(task.assigned_user_id) === Number(user?.id);
+  if (!isAdmin && !isAssignee) {
+    throw httpError(403, "You can only edit a task that's assigned to you.");
+  }
 
+  const body_ = body || {};
+  if (!isAdmin) {
+    const offLimits = Object.keys(body_).filter((k) => !NON_ADMIN_EDITABLE_FIELDS.has(k));
+    if (offLimits.length > 0) {
+      throw httpError(403, "Only a Gate 2 Admin can change that field — you can edit status, dates, progress, and notes on a task you're the Owner of.");
+    }
+  }
+  const fields = {};
+  await applyCommonTaskFields(fields, body_);
+
+  let newlyCompleted = false;
   if (Object.prototype.hasOwnProperty.call(body_, "status")) {
     const status = String(body_.status || "");
     if (!GATE2_TASK_STATUSES.includes(status)) throw httpError(400, "Invalid status.");
     if (GATE2_FORWARD_STATUSES.has(status)) {
       await assertDependenciesSatisfied(requestId, taskId);
     }
+    newlyCompleted = status === "completed" && task.status !== "completed";
     fields.status = status;
   }
 
   if (Object.keys(fields).length === 0) return getGate2Status(requestId, user);
+
+  // Capture this before the UPDATE overwrites it, so the owner-assigned
+  // notification below can tell "just picked a new Owner" apart from
+  // "Owner unchanged, something else on the task was edited."
+  const previousAssignedUserId = task.assigned_user_id;
 
   const setCols = Object.keys(fields);
   const setSql = setCols.map((c) => `${c} = ?`).join(", ");
@@ -449,13 +589,137 @@ async function updateGate2Task({ requestId, taskId, user, body }) {
     .prepare(`UPDATE npd_gate2_tasks SET ${setSql}, updated_by = ?, updated_at = ? WHERE id = ? AND request_id = ?`)
     .run(...setCols.map((c) => fields[c]), user.id, now, taskId, requestId);
 
+  // Gate 2 "ready for you" notification (2026-11-24) — the task this one
+  // just completed may be the LAST unfinished dependency standing between
+  // some other, downstream task and being fully unblocked. Fire-and-forget,
+  // same pattern as every other NPD email; never blocks the save.
+  if (newlyCompleted) {
+    void notifyDependentsIfUnblocked({ requestId, completedTaskId: taskId, request, actingUser: user }).catch((err) => {
+      console.error(`[npd] Gate 2 task-ready notification sweep for task ${taskId} failed:`, err?.message || err);
+    });
+  }
+
+  // New-owner notification (2026-11-29) — only when the Owner was actually
+  // just set or changed to someone real, never on every unrelated edit to a
+  // task that already has an Owner.
+  if (
+    Object.prototype.hasOwnProperty.call(fields, "assigned_user_id") &&
+    fields.assigned_user_id != null &&
+    Number(fields.assigned_user_id) !== Number(previousAssignedUserId)
+  ) {
+    void notifyGate2OwnerAssigned({
+      requestId,
+      request,
+      taskCode: task.task_code,
+      taskTitle: fields.title || task.title,
+      assignedUserId: fields.assigned_user_id,
+      actingUser: user,
+    }).catch((err) => {
+      console.error(`[npd] Gate 2 owner-assigned notification for task ${taskId} failed:`, err?.message || err);
+    });
+  }
+
   return getGate2Status(requestId, user);
+}
+
+// New-owner notification (2026-11-29) — fires the moment a task's Owner is
+// set or changed to a real person, whether that happens at creation or on a
+// later edit (see the two call sites above). Fire-and-forget, same pattern
+// as every other NPD email; never blocks the save. Distinct from
+// notifyDependentsIfUnblocked below, which is about a task becoming
+// unblocked, not about being handed it in the first place.
+async function notifyGate2OwnerAssigned({ requestId, request, taskCode, taskTitle, assignedUserId, actingUser }) {
+  const owner = await db.prepare("SELECT name, email FROM users WHERE id = ?").get(assignedUserId);
+  if (!owner?.email) return;
+
+  await logActivity({
+    requestId,
+    user: actingUser,
+    action: "gate2_task_owner_assigned",
+    description: `${taskCode} — "${taskTitle}" was assigned to ${owner.name} as Owner.`,
+  });
+
+  void email
+    .sendGate2TaskAssignedEmail({
+      to: owner.email,
+      recipientName: owner.name,
+      requestNumber: request.request_number,
+      customerName: request.customer_name,
+      productName: request.product_name,
+      taskCode,
+      taskTitle,
+      requestId,
+    })
+    .catch((err) => {
+      console.error(`[npd] Gate 2 owner-assigned email to ${owner.email} failed:`, err?.message || err);
+    });
+}
+
+// Called right after a task is marked Completed. Finds every OTHER task on
+// this request that lists the just-completed task as a dependency, and for
+// each one checks whether ALL of ITS dependencies are now Completed too —
+// i.e., whether this was the specific completion that finally unblocked it
+// (not just one of several still pending). A dependent only ever crosses
+// that line once, on the completion of whichever of its dependencies
+// finishes last, so this fires exactly one notification per task, however
+// many dependencies it has or in what order they're completed. Only tasks
+// still "not_started" and with a real assigned_user_id get emailed — a
+// task already in progress, on hold, blocked for an unrelated reason, or
+// with no one assigned has nothing useful to notify.
+async function notifyDependentsIfUnblocked({ requestId, completedTaskId, request, actingUser }) {
+  const dependents = await db
+    .prepare(
+      `SELECT DISTINCT t.id, t.task_code, t.title, t.status, t.assigned_user_id
+       FROM npd_gate2_task_dependencies d
+       JOIN npd_gate2_tasks t ON t.id = d.task_id AND t.deleted_at IS NULL
+       WHERE d.depends_on_task_id = ?`
+    )
+    .all(completedTaskId);
+
+  for (const dependent of dependents) {
+    if (dependent.status !== "not_started" || !dependent.assigned_user_id) continue;
+
+    const blockers = await db
+      .prepare(
+        `SELECT t.status FROM npd_gate2_task_dependencies d
+         JOIN npd_gate2_tasks t ON t.id = d.depends_on_task_id
+         WHERE d.task_id = ? AND t.status <> 'completed'`
+      )
+      .all(dependent.id);
+    if (blockers.length > 0) continue; // still waiting on something else
+
+    const assignee = await db.prepare("SELECT name, email FROM users WHERE id = ?").get(dependent.assigned_user_id);
+    if (!assignee?.email) continue;
+
+    await logActivity({
+      requestId,
+      user: actingUser,
+      action: "gate2_task_ready",
+      description: `${dependent.task_code} — "${dependent.title}" is now ready to start; all of its dependencies are Completed.`,
+    });
+
+    void email
+      .sendGate2TaskReadyEmail({
+        to: assignee.email,
+        recipientName: assignee.name,
+        requestNumber: request.request_number,
+        customerName: request.customer_name,
+        productName: request.product_name,
+        taskCode: dependent.task_code,
+        taskTitle: dependent.title,
+        requestId,
+      })
+      .catch((err) => {
+        console.error(`[npd] Gate 2 task-ready email to ${assignee.email} failed:`, err?.message || err);
+      });
+  }
 }
 
 async function deleteGate2Task({ requestId, taskId, user }) {
   await fetchRequestOrThrow(requestId);
   const task = await db.prepare("SELECT * FROM npd_gate2_tasks WHERE id = ? AND request_id = ? AND deleted_at IS NULL").get(taskId, requestId);
   if (!task) throw httpError(404, "Task not found.");
+  if (!(await isGate2Admin(user))) throw httpError(403, "Only a Gate 2 Admin can delete a task.");
 
   const now = new Date().toISOString();
   await db.prepare("UPDATE npd_gate2_tasks SET deleted_at = ?, deleted_by = ?, updated_at = ? WHERE id = ?").run(now, user.id, now, taskId);
@@ -467,14 +731,21 @@ async function deleteGate2Task({ requestId, taskId, user }) {
 }
 
 // Replaces the full dependency set for one task. Validates every id is a
-// real, non-deleted task on the SAME request, rejects self-dependency, and
+// real, non-deleted task on the SAME request, rejects self-dependency,
+// rejects depending on a task created AFTER this one (2026-11-24 — tasks
+// are shown and picked in creation order, so "depends on" only ever offers
+// earlier tasks in the UI; enforced here too so a direct API call can't
+// create a backwards dependency the picker would never have allowed), and
 // rejects anything that would create a cycle (A depends on B which,
 // directly or transitively, already depends on A) by walking the existing
-// graph for this request before writing the new edges.
+// graph for this request before writing the new edges — redundant with the
+// id-ordering check above in practice (a strictly-earlier-only dependency
+// can never cycle back), but kept as a defensive backstop.
 async function setTaskDependencies({ requestId, taskId, user, dependsOnTaskIds, skipStatusRecheck }) {
   await fetchRequestOrThrow(requestId);
   const task = await db.prepare("SELECT * FROM npd_gate2_tasks WHERE id = ? AND request_id = ? AND deleted_at IS NULL").get(taskId, requestId);
   if (!task) throw httpError(404, "Task not found.");
+  if (!(await isGate2Admin(user))) throw httpError(403, "Only a Gate 2 Admin can change task dependencies.");
 
   const ids = Array.isArray(dependsOnTaskIds) ? [...new Set(dependsOnTaskIds.map((n) => Number(n)).filter((n) => Number.isInteger(n) && n > 0))] : [];
   if (ids.includes(Number(taskId))) throw httpError(400, "A task can't depend on itself.");
@@ -483,6 +754,9 @@ async function setTaskDependencies({ requestId, taskId, user, dependsOnTaskIds, 
     const placeholders = ids.map(() => "?").join(",");
     const rows = await db.prepare(`SELECT id FROM npd_gate2_tasks WHERE request_id = ? AND deleted_at IS NULL AND id IN (${placeholders})`).all(requestId, ...ids);
     if (rows.length !== ids.length) throw httpError(400, "One of the selected dependencies isn't a task on this request.");
+
+    const laterIds = ids.filter((id) => id >= Number(taskId));
+    if (laterIds.length > 0) throw httpError(400, "A task can only depend on an earlier task in the list, not one added after it.");
 
     // Build the existing dependency graph for this request (excluding this
     // task's own current edges, since we're about to replace them), then
@@ -549,6 +823,7 @@ async function setTaskDependencies({ requestId, taskId, user, dependsOnTaskIds, 
 async function submitForGate2Review({ requestId, user, approverUserIds }) {
   const request = await fetchRequestOrThrow(requestId);
   if (!isGate1Approved(request)) throw httpError(400, "Gate 2 unlocks once this request's Gate 1 review is Approved.");
+  if (!(await isGate2Admin(user))) throw httpError(403, "Only a Gate 2 Admin can submit this for Gate 2 review.");
 
   await ensureGate2TasksInitialized(request, user);
   const tasks = await db.prepare("SELECT * FROM npd_gate2_tasks WHERE request_id = ? AND deleted_at IS NULL").all(requestId);
@@ -676,6 +951,108 @@ async function listMyPendingGate2Decisions(user) {
     .all(user.id);
 }
 
+// Stateless "tasks ready for you" dashboard query (2026-11-24) — mirrors
+// listMyPendingGate2Decisions above. Not a notification log; recomputed
+// fresh from current state each time, same as the rest of this app's
+// "Needs my X" panels. A task counts as ready when: it's assigned to this
+// user, hasn't been started yet, has at least one dependency, and every one
+// of those dependencies is now Completed.
+async function listMyReadyGate2Tasks(user) {
+  if (!user) return [];
+  return db
+    .prepare(
+      `SELECT t.id, t.task_code, t.title, t.request_id, r.request_number, r.product_name, r.customer_name
+       FROM npd_gate2_tasks t
+       JOIN npd_requests r ON r.id = t.request_id AND r.deleted_at IS NULL
+       WHERE t.assigned_user_id = ? AND t.deleted_at IS NULL AND t.status = 'not_started'
+         AND EXISTS (SELECT 1 FROM npd_gate2_task_dependencies d WHERE d.task_id = t.id)
+         AND NOT EXISTS (
+           SELECT 1 FROM npd_gate2_task_dependencies d2
+           JOIN npd_gate2_tasks dep ON dep.id = d2.depends_on_task_id
+           WHERE d2.task_id = t.id AND dep.status <> 'completed'
+         )
+       ORDER BY t.updated_at DESC`
+    )
+    .all(user.id);
+}
+
+// ─── Gate 2 Owner options (admin-managed) ──────────────────────────────────
+// A standing, admin-curated reference list for the Owner field's autocomplete
+// — supplements (never replaces) the per-project "names already typed on this
+// request" suggestions already built into NpdGate2Panel.jsx. owner_name stays
+// free text everywhere; this is purely a suggestion source, same relationship
+// npd_gate3_task_library has to the Gate 3 Launch Plan (a template, not a
+// live link), just without the copy-on-add step since there's nothing to
+// snapshot — a name here just appears in the datalist for anyone to pick.
+
+async function ensureOwnerOptionsSeeded() {
+  const row = await db.prepare("SELECT COUNT(*) AS c FROM npd_gate2_owner_options").get();
+  if (Number(row?.c) > 0) return;
+  const now = new Date().toISOString();
+  for (let i = 0; i < DEFAULT_OWNER_OPTIONS.length; i++) {
+    try {
+      await db
+        .prepare(
+          `INSERT INTO npd_gate2_owner_options (name, sort_order, created_at, updated_at)
+           VALUES (?, ?, ?, ?)`
+        )
+        .run(DEFAULT_OWNER_OPTIONS[i], i, now, now);
+    } catch {
+      // Two people opening the admin page for the first time at once — the
+      // UNIQUE(name) constraint rejects the loser; the row already exists.
+    }
+  }
+}
+
+async function listGate2OwnerOptions() {
+  await ensureOwnerOptionsSeeded();
+  return db.prepare("SELECT * FROM npd_gate2_owner_options ORDER BY sort_order ASC, name ASC").all();
+}
+
+async function createGate2OwnerOption({ user, body }) {
+  await ensureOwnerOptionsSeeded();
+  const name = String(body?.name || "").trim();
+  if (!name) throw httpError(400, "Name is required.");
+  const rows = await db.prepare("SELECT COALESCE(MAX(sort_order), -1) AS m FROM npd_gate2_owner_options").get();
+  const now = new Date().toISOString();
+  try {
+    await db
+      .prepare(
+        `INSERT INTO npd_gate2_owner_options (name, sort_order, created_by, updated_by, created_at, updated_at)
+         VALUES (?, ?, ?, ?, ?, ?)`
+      )
+      .run(name.slice(0, 150), Number(rows?.m ?? -1) + 1, user.id, user.id, now, now);
+  } catch {
+    throw httpError(400, "That name is already on the list.");
+  }
+  return listGate2OwnerOptions();
+}
+
+async function updateGate2OwnerOption({ id, user, body }) {
+  const existing = await db.prepare("SELECT * FROM npd_gate2_owner_options WHERE id = ?").get(id);
+  if (!existing) throw httpError(404, "Owner option not found.");
+  const name = String(body?.name || "").trim();
+  if (!name) throw httpError(400, "Name is required.");
+  const now = new Date().toISOString();
+  try {
+    await db
+      .prepare("UPDATE npd_gate2_owner_options SET name = ?, updated_by = ?, updated_at = ? WHERE id = ?")
+      .run(name.slice(0, 150), user.id, now, id);
+  } catch {
+    throw httpError(400, "That name is already on the list.");
+  }
+  return listGate2OwnerOptions();
+}
+
+async function deleteGate2OwnerOption({ id }) {
+  const existing = await db.prepare("SELECT * FROM npd_gate2_owner_options WHERE id = ?").get(id);
+  if (!existing) throw httpError(404, "Owner option not found.");
+  // Hard delete is safe — this list is only ever read as a suggestion source
+  // for the free-text Owner field, never referenced by id anywhere else.
+  await db.prepare("DELETE FROM npd_gate2_owner_options WHERE id = ?").run(id);
+  return listGate2OwnerOptions();
+}
+
 module.exports = {
   GATE2_TASK_STATUSES,
   GATE2_TASK_STATUS_LABELS,
@@ -690,4 +1067,14 @@ module.exports = {
   submitForGate2Review,
   recordGate2Decision,
   listMyPendingGate2Decisions,
+  listAssignableUsers,
+  listMyReadyGate2Tasks,
+  listGate2OwnerOptions,
+  createGate2OwnerOption,
+  updateGate2OwnerOption,
+  deleteGate2OwnerOption,
+  isGate2Admin,
+  listGate2Admins,
+  addGate2Admin,
+  removeGate2Admin,
 };

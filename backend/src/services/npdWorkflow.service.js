@@ -120,6 +120,44 @@ async function removeSltUser(userId) {
   return listSltUsers();
 }
 
+// ─── Gate 1 Admins (2026-11-27) ─────────────────────────────────────────────
+// "For each gate I should be able to select the admin" — a Gate 1 Admin can
+// edit or submit-for-review ANY request, not just their own. A non-admin
+// with ordinary NPD access can still view every request, and can still edit
+// or submit-for-review a request THEY created — they just can't touch
+// someone else's. Full admins (ADMIN_GRANT_KEYS.NPD) always count as a Gate
+// 1 Admin too, same bypass convention as everywhere else in this module.
+
+async function isGate1Admin(user) {
+  if (!user) return false;
+  if (canOverride(user)) return true;
+  const row = await db.prepare("SELECT 1 FROM npd_gate1_admins WHERE user_id = ?").get(user.id);
+  return !!row;
+}
+
+async function canEditRequest(user, request) {
+  if (await isGate1Admin(user)) return true;
+  return !!request && Number(request.created_by) === Number(user?.id);
+}
+
+async function listGate1Admins() {
+  return db
+    .prepare("SELECT a.user_id, u.name, u.email FROM npd_gate1_admins a JOIN users u ON u.id = a.user_id ORDER BY u.name ASC")
+    .all();
+}
+
+async function addGate1Admin(userId) {
+  const n = Number(userId);
+  if (!Number.isInteger(n) || n < 1) throw httpError(400, "Invalid user.");
+  await db.prepare("INSERT OR IGNORE INTO npd_gate1_admins (user_id) VALUES (?)").run(n);
+  return listGate1Admins();
+}
+
+async function removeGate1Admin(userId) {
+  await db.prepare("DELETE FROM npd_gate1_admins WHERE user_id = ?").run(Number(userId));
+  return listGate1Admins();
+}
+
 // ─── SLT review (submit / decide) ──────────────────────────────────────────
 // Design, from the explicit request this was built to: the requester picks
 // one or more people from the SLT roster above and sends the request to
@@ -137,6 +175,9 @@ const DECISION_LABELS = {
 async function submitForReview({ requestId, user, approverUserIds }) {
   const request = await db.prepare("SELECT * FROM npd_requests WHERE id = ? AND deleted_at IS NULL").get(requestId);
   if (!request) throw httpError(404, "Request not found.");
+  if (!(await canEditRequest(user, request))) {
+    throw httpError(403, "Only a Gate 1 Admin or this request's creator can submit it for review.");
+  }
   if (request.weighted_score === null || request.weighted_score === undefined) {
     throw httpError(400, "Fill in all 8 scorecard metrics before submitting for SLT review.");
   }
@@ -200,7 +241,7 @@ async function submitForReview({ requestId, user, approverUserIds }) {
       });
   }
 
-  return getRequestDetail(requestId);
+  return getRequestDetail(requestId, user);
 }
 
 async function recordDecision({ requestId, user, decision }) {
@@ -259,7 +300,7 @@ async function recordDecision({ requestId, user, decision }) {
       });
   }
 
-  return getRequestDetail(requestId);
+  return getRequestDetail(requestId, user);
 }
 
 async function listMyPendingDecisions(user) {
@@ -634,12 +675,15 @@ async function createRequest({ user, body }) {
     description: `${user.name} created ${requestNumber} for ${identity.customer_name} — ${identity.product_name}.`,
   });
 
-  return getRequestDetail(requestId);
+  return getRequestDetail(requestId, user);
 }
 
 async function updateRequest({ requestId, user, body }) {
   const request = await db.prepare("SELECT * FROM npd_requests WHERE id = ? AND deleted_at IS NULL").get(requestId);
   if (!request) throw httpError(404, "Request not found.");
+  if (!(await canEditRequest(user, request))) {
+    throw httpError(403, "Only a Gate 1 Admin or this request's creator can edit it.");
+  }
 
   const identity = buildIdentityFields(body);
   if (!identity.customer_name) throw httpError(400, "Customer name is required.");
@@ -705,12 +749,12 @@ async function updateRequest({ requestId, user, body }) {
     description: `${user.name} updated the Gate 1 scorecard for ${request.request_number}.`,
   });
 
-  return getRequestDetail(requestId);
+  return getRequestDetail(requestId, user);
 }
 
 // ─── Request detail / listing ──────────────────────────────────────────────
 
-async function getRequestDetail(requestId) {
+async function getRequestDetail(requestId, user) {
   const request = await db
     .prepare(`SELECT r.*, u.name AS created_by_name FROM npd_requests r LEFT JOIN users u ON u.id = r.created_by WHERE r.id = ?`)
     .get(requestId);
@@ -731,7 +775,9 @@ async function getRequestDetail(requestId) {
     )
     .all(requestId);
 
-  return { ...request, attachments, comments, activity, approvers };
+  const canEdit = user ? await canEditRequest(user, request) : undefined;
+
+  return { ...request, attachments, comments, activity, approvers, can_edit: canEdit };
 }
 
 async function listRequests() {
@@ -801,6 +847,11 @@ module.exports = {
   revokeAccess,
   canDeleteRequest,
   listDeleteAccessUsers,
+  isGate1Admin,
+  canEditRequest,
+  listGate1Admins,
+  addGate1Admin,
+  removeGate1Admin,
   grantDeleteAccess,
   revokeDeleteAccess,
   listSltUsers,

@@ -127,6 +127,25 @@ export function npdGate2TaskPriorityBadgeClass(priority) {
   }
 }
 
+// Left-accent border color for a Gate 2 task row card (2026-11-24 redesign)
+// — same status vocabulary as npdGate2TaskStatusBadgeClass above, just as a
+// border-l-* class instead of a filled pill, so a task's state reads at a
+// glance even collapsed.
+export function npdGate2TaskAccentClass(status) {
+  switch (status) {
+    case "completed":
+      return "border-l-emerald-500";
+    case "blocked":
+      return "border-l-red-500";
+    case "on_hold":
+      return "border-l-amber-500";
+    case "in_progress":
+      return "border-l-blue-500";
+    default:
+      return "border-l-slate-300 dark:border-l-slate-700";
+  }
+}
+
 // Gantt-bar coloring by status, used by the mini Gantt view in
 // NpdGate2Panel.jsx — mirrors the source workbook's "Legend" row on its
 // Gantt View tab (Not Started/In Progress/On Hold/Blocked/Completed).
@@ -155,6 +174,112 @@ export const NPD_GATE2_DECISION_OPTIONS = [
   { value: "hold", label: "Hold", className: "border border-amber-400 text-amber-700 hover:bg-amber-50 dark:border-amber-700 dark:text-amber-300" },
   { value: "rejected", label: "Reject", className: "border border-red-300 text-red-700 hover:bg-red-50 dark:border-red-900/60 dark:text-red-300" },
 ];
+
+// Gate 3 — Launch Execution Tracker (built 2026-11-24, from Garima's
+// Launch_Project_Tracker.xlsx). Task status is never stored — it's computed
+// server-side on every read from planned/actual dates + a status override,
+// exactly mirroring the workbook's own Status formula column. These are
+// just the label/color lookups for whatever string the backend returns.
+export const NPD_GATE3_STATUS_OVERRIDE_OPTIONS = [
+  { value: "", label: "— none —" },
+  { value: "on_hold", label: "On Hold" },
+  { value: "complete", label: "Complete (no actual end date yet)" },
+];
+
+export function npdGate3TaskStatusBadgeClass(status) {
+  switch (status) {
+    case "Complete":
+      return "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200";
+    case "Complete - Late":
+      return "bg-teal-100 text-teal-800 dark:bg-teal-900/40 dark:text-teal-200";
+    case "Overdue":
+      return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200";
+    case "Late Start":
+      return "bg-orange-100 text-orange-800 dark:bg-orange-900/40 dark:text-orange-200";
+    case "On Hold":
+      return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
+    case "In Progress":
+      return "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200";
+    case "Not Scheduled":
+      return "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
+    default:
+      return "bg-slate-100 text-slate-600 dark:bg-slate-800/60 dark:text-slate-400";
+  }
+}
+
+// Left-accent border color for a Gate 3 task row card (2026-11-24 redesign)
+// — same status vocabulary as npdGate3TaskStatusBadgeClass above.
+export function npdGate3TaskAccentClass(status) {
+  switch (status) {
+    case "Complete":
+      return "border-l-emerald-500";
+    case "Complete - Late":
+      return "border-l-teal-500";
+    case "Overdue":
+      return "border-l-red-500";
+    case "Late Start":
+      return "border-l-orange-500";
+    case "On Hold":
+      return "border-l-amber-500";
+    case "In Progress":
+      return "border-l-blue-500";
+    case "Not Scheduled":
+      return "border-l-slate-300 dark:border-l-slate-700";
+    default:
+      return "border-l-slate-200 dark:border-l-slate-800";
+  }
+}
+
+// Gantt-bar coloring by status, used by the Gantt View tab in
+// NpdGate3Panel.jsx — same status vocabulary as npdGate3TaskStatusBadgeClass
+// above, mirrored from npdGate2TaskBarColor's palette for visual consistency
+// between the two gates' timelines.
+export function npdGate3TaskBarColor(status) {
+  switch (status) {
+    case "Complete":
+      return "#16A34A";
+    case "Complete - Late":
+      return "#0D9488";
+    case "Overdue":
+      return "#DC2626";
+    case "Late Start":
+      return "#EA580C";
+    case "On Hold":
+      return "#D97706";
+    case "In Progress":
+      return "#2563EB";
+    default:
+      return "#94A3B8";
+  }
+}
+
+// Project-level Overall Status — mirrors the workbook's "Project Dashboard"
+// tab (Complete / Behind / At Risk / On Track).
+export function npdGate3OverallStatusBadgeClass(status) {
+  switch (status) {
+    case "Complete":
+      return "bg-green-100 text-green-800 dark:bg-green-900/40 dark:text-green-200";
+    case "Behind":
+      return "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200";
+    case "At Risk":
+      return "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200";
+    case "On Track":
+      return "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-200";
+    default:
+      return "bg-slate-200 text-slate-700 dark:bg-slate-800 dark:text-slate-300";
+  }
+}
+
+// Badge for npd_requests.gate3_status itself (in_progress/completed/null) —
+// distinct from npdGate3OverallStatusBadgeClass above, which colors the
+// computed On Track/At Risk/Behind/Complete project health instead.
+export function npdGate3StatusBadge(status) {
+  const labels = {
+    in_progress: ["Gate 3 — Launch In Progress", "bg-blue-100 text-blue-800 dark:bg-blue-900/40 dark:text-blue-300"],
+    completed: ["Gate 3 — Launch Complete", "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-300"],
+  };
+  return labels[status] || ["Gate 3 — Not started", "bg-slate-200 text-slate-600 dark:bg-slate-800 dark:text-slate-300"];
+}
 
 export function npdGate2DecisionBadge(status) {
   const labels = {

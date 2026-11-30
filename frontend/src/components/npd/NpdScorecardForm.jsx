@@ -11,12 +11,22 @@ const LABEL = "mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400
 // auto/manual scores, and commercial detail). Shared by NpdNewRequestPage
 // (create) and NpdRequestDetailPage (edit) so the one real implementation —
 // and the live weighted-score preview — only exists in one place.
-export default function NpdScorecardForm({ form, onChange, submitting = false, sltOptions = [] }) {
-  const preview = useMemo(() => previewScorecard(form), [form]);
+// `scoringConfig` is the actual Gate 1 weights/thresholds/priority-cutoffs
+// this preview should use — whichever caller renders this form fetches it
+// (NpdNewRequestPage: the current active rules; NpdRequestDetailPage, when
+// editing: the specific version that request is already locked to) and
+// passes it straight through. Left undefined, the preview falls back to the
+// original hardcoded defaults — this was the gap fixed 2026-11-24: before
+// this, the live preview badge below always used the defaults even after
+// someone customized the scoring rules on /npd/scoring-rules, even though
+// the real save already correctly used the right rules.
+export default function NpdScorecardForm({ form, onChange, submitting = false, sltOptions = [], scoringConfig }) {
+  const preview = useMemo(() => previewScorecard(form, scoringConfig), [form, scoringConfig]);
   const update = (key) => (e) => onChange(key, e.target.value);
-  const updateSltApprovers = (e) => {
-    const ids = Array.from(e.target.selectedOptions).map((o) => o.value);
-    onChange("slt_approver_ids", ids);
+  const toggleSltApprover = (userId) => {
+    const id = String(userId);
+    const current = form.slt_approver_ids || [];
+    onChange("slt_approver_ids", current.includes(id) ? current.filter((x) => x !== id) : [...current, id]);
   };
 
   return (
@@ -199,22 +209,32 @@ export default function NpdScorecardForm({ form, onChange, submitting = false, s
 
       <h3 className="mb-2 mt-4 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Send for SLT review</h3>
       <div>
-        <label className={LABEL}>SLT approver(s) — hold Ctrl (Cmd on Mac) to pick more than one</label>
-        <select
-          multiple
-          className={`${FIELD} w-full`}
-          size={Math.min(5, Math.max(3, sltOptions.length))}
-          value={form.slt_approver_ids || []}
-          onChange={updateSltApprovers}
-          disabled={submitting}
-        >
-          {sltOptions.map((u) => (
-            <option key={u.user_id} value={String(u.user_id)}>
-              {u.name} ({u.email})
-            </option>
-          ))}
-        </select>
-        <p className="mt-1 text-xs text-slate-500 dark:text-slate-400">
+        <label className={LABEL}>SLT approver(s) — pick one or more</label>
+        <div className="flex flex-wrap gap-2">
+          {sltOptions.map((u) => {
+            const checked = (form.slt_approver_ids || []).includes(String(u.user_id));
+            return (
+              <label
+                key={u.user_id}
+                className={`flex items-center gap-1.5 rounded-full border px-3 py-1.5 text-xs font-medium transition ${
+                  checked
+                    ? "border-[#0B3EAF] bg-[#0B3EAF]/10 text-[#0B3EAF] dark:border-[#A7D344] dark:bg-[#A7D344]/10 dark:text-[#A7D344]"
+                    : "border-slate-300 text-slate-600 hover:border-slate-400 dark:border-slate-700 dark:text-slate-300"
+                }`}
+              >
+                <input
+                  type="checkbox"
+                  className="sr-only"
+                  checked={checked}
+                  disabled={submitting}
+                  onChange={() => toggleSltApprover(u.user_id)}
+                />
+                {u.name}
+              </label>
+            );
+          })}
+        </div>
+        <p className="mt-2 text-xs text-slate-500 dark:text-slate-400">
           {sltOptions.length === 0
             ? "No one is on the SLT list yet — an admin needs to add SLT members first (New Product Development → Administration)."
             : preview.weightedScore === null

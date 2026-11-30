@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { useNavigate } from "react-router-dom";
+import { useNavigate, Link } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { PAGE_SHELL } from "../constants/pageLayout";
 import api from "../services/api";
@@ -10,6 +10,11 @@ export default function NpdNewRequestPage() {
   const navigate = useNavigate();
   const [form, setForm] = useState(NPD_EMPTY_SCORECARD_FORM);
   const [sltOptions, setSltOptions] = useState([]);
+  // The actual active Gate 1 weights/thresholds/priority-cutoffs — a brand
+  // new request always scores against whatever's current, so the live
+  // preview should too. Left undefined until loaded, previewScorecard just
+  // falls back to the original defaults for that first render.
+  const [scoringConfig, setScoringConfig] = useState(undefined);
   const [error, setError] = useState("");
   const [submitting, setSubmitting] = useState(false);
 
@@ -18,6 +23,10 @@ export default function NpdNewRequestPage() {
       .get("/npd/slt-users")
       .then(({ data }) => setSltOptions(Array.isArray(data) ? data : []))
       .catch(() => setSltOptions([]));
+    api
+      .get("/npd/scoring-config")
+      .then(({ data }) => setScoringConfig(data?.config))
+      .catch(() => setScoringConfig(undefined));
   }, []);
 
   const update = (key, value) => setForm((f) => ({ ...f, [key]: value }));
@@ -63,7 +72,12 @@ export default function NpdNewRequestPage() {
 
   return (
     <div className={PAGE_SHELL}>
-      <PageHeader title="New Product Request" subtitle="Gate 1 — score a potential launch and get an automatic priority." />
+      <div className="flex flex-wrap items-start justify-between gap-3">
+        <PageHeader title="New Product Request" subtitle="Gate 1 — score a potential launch and get an automatic priority." />
+        <Link to="/npd" className="text-sm font-semibold text-[#0B3EAF] underline dark:text-[#A7D344]">
+          ← All requests
+        </Link>
+      </div>
 
       <form onSubmit={submit} className="space-y-4">
         {error ? (
@@ -72,15 +86,16 @@ export default function NpdNewRequestPage() {
           </div>
         ) : null}
 
-        <NpdScorecardForm form={form} onChange={update} submitting={submitting} sltOptions={sltOptions} />
+        <NpdScorecardForm form={form} onChange={update} submitting={submitting} sltOptions={sltOptions} scoringConfig={scoringConfig} />
 
-        <button
-          type="submit"
-          disabled={submitting}
-          className="w-full rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
-        >
-          {submitting ? "Creating…" : "Create request"}
-        </button>
+        <div className="flex flex-col-reverse gap-2 sm:flex-row">
+          <Link to="/npd" className="btn-secondary sm:w-auto">
+            Cancel
+          </Link>
+          <button type="submit" disabled={submitting} className="btn-primary flex-1">
+            {submitting ? "Creating…" : "Create request"}
+          </button>
+        </div>
       </form>
     </div>
   );

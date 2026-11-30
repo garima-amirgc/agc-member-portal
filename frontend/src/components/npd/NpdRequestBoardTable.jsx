@@ -1,11 +1,18 @@
 import { useMemo, useState } from "react";
 import { Link } from "react-router-dom";
-import { npdPriorityBadgeClass, NPD_PRIORITY_TIERS } from "../../utils/npdScoring";
+import { npdPriorityBadgeClass } from "../../utils/npdScoring";
+import { npdProjectStage, NPD_PROJECT_STAGES } from "./NpdStageTracker";
 
 const FIELD =
   "rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm text-slate-700 shadow-sm transition focus:border-[#0B3EAF] focus:outline-none focus:ring-2 focus:ring-[#0B3EAF]/20 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-200 dark:focus:border-[#A7D344] dark:focus:ring-[#A7D344]/20";
 
-const PRIORITY_TABS = [{ key: "", label: "All" }, ...NPD_PRIORITY_TIERS.map((t) => ({ key: t, label: t }))];
+// Stage (Gate 1/2/3/Launched) is the board's primary grouping now — it's
+// what tells you where a project actually stands in the pipeline. Priority
+// tier is still shown as a per-row badge (see PriorityBadge below), but it's
+// a one-time Gate 1 scoring output, not pipeline progress, so it's no longer
+// the board's headline stat/filter — moved there 2026-11-24 per Garima's
+// own observation that Priority belongs under Gate 1, not on the all-projects board.
+const STAGE_TABS = [{ key: "", label: "All" }, ...NPD_PROJECT_STAGES];
 
 const TAB_ACTIVE = "bg-white text-[#0B3EAF] dark:bg-[#A7D344] dark:text-[#0a0a0a]";
 const TAB_IDLE = "bg-white/10 text-white/85 hover:bg-white/20";
@@ -115,6 +122,25 @@ function PriorityBadge({ tier, score }) {
   );
 }
 
+const STAGE_BADGE_COLORS = {
+  slate: "bg-slate-100 text-slate-700 ring-1 ring-slate-200 dark:bg-slate-800/60 dark:text-slate-300 dark:ring-slate-700",
+  sky: "bg-sky-100 text-sky-900 ring-1 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-200 dark:ring-sky-800",
+  violet: "bg-violet-100 text-violet-900 ring-1 ring-violet-200 dark:bg-violet-950/40 dark:text-violet-200 dark:ring-violet-800",
+  emerald: "bg-emerald-100 text-emerald-800 ring-1 ring-emerald-200 dark:bg-emerald-950/40 dark:text-emerald-300 dark:ring-emerald-800",
+  amber: "bg-amber-100 text-amber-900 ring-1 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-800",
+};
+
+// Where this project currently stands (Gate 1/2/3/Launched) — the board's
+// primary per-row indicator now; see the STAGE_TABS comment above.
+function StageBadge({ request }) {
+  const stage = npdProjectStage(request);
+  return (
+    <span className={`${BADGE} ${STAGE_BADGE_COLORS[stage.accent] || STAGE_BADGE_COLORS.slate}`} title={stage.sub}>
+      {stage.label}
+    </span>
+  );
+}
+
 // Delete is shown to everyone (not just admins) because who's actually
 // allowed to delete is a separate, admin-configured allowlist the frontend
 // doesn't have visibility into (see canDeleteRequest on the backend) — the
@@ -146,7 +172,7 @@ function RowActions({ request, deletingId, onDelete }) {
 }
 
 export default function NpdRequestBoardTable({ requests, loading, onDelete, deletingId = null }) {
-  const [priorityFilter, setPriorityFilter] = useState("");
+  const [stageFilter, setStageFilter] = useState("");
   const [query, setQuery] = useState("");
   const [dateFrom, setDateFrom] = useState("");
   const [dateTo, setDateTo] = useState("");
@@ -155,14 +181,14 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
 
   const counts = useMemo(() => {
     const out = { all: list.length };
-    for (const tier of NPD_PRIORITY_TIERS) out[tier] = list.filter((r) => r.priority_tier === tier).length;
+    for (const stage of NPD_PROJECT_STAGES) out[stage.key] = list.filter((r) => npdProjectStage(r).key === stage.key).length;
     return out;
   }, [list]);
 
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
     return list.filter((r) => {
-      if (priorityFilter && r.priority_tier !== priorityFilter) return false;
+      if (stageFilter && npdProjectStage(r).key !== stageFilter) return false;
       if (dateFrom || dateTo) {
         const startDate = r.created_at ? String(r.created_at).slice(0, 10) : null;
         if (!startDate) return false;
@@ -176,11 +202,11 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
         String(r.product_name || "").toLowerCase().includes(q)
       );
     });
-  }, [list, priorityFilter, query, dateFrom, dateTo]);
+  }, [list, stageFilter, query, dateFrom, dateTo]);
 
-  const hasActiveFilters = Boolean(priorityFilter || query || dateFrom || dateTo);
+  const hasActiveFilters = Boolean(stageFilter || query || dateFrom || dateTo);
   const clearAllFilters = () => {
-    setPriorityFilter("");
+    setStageFilter("");
     setQuery("");
     setDateFrom("");
     setDateTo("");
@@ -193,28 +219,29 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
           <div className="flex flex-col gap-3 lg:flex-row lg:items-end lg:justify-between">
             <div className="it-ticket-board-header min-w-0">
               <h2 className="text-lg font-bold tracking-tight text-white sm:text-xl">All Requests</h2>
-              <p className="mt-0.5 text-xs text-white/75">Every Gate 1 request and its weighted score.</p>
+              <p className="mt-0.5 text-xs text-white/75">Every project, and where it stands across Gate 1 → 3.</p>
             </div>
             <div className="flex flex-wrap gap-2">
               <StatPill label="Total" value={counts.all} accent="bg-white/15 ring-1 ring-white/20" />
-              <StatPill label="Priority 1" value={counts["Priority 1"] || 0} accent="bg-emerald-300 text-emerald-950" />
-              <StatPill label="Priority 2" value={counts["Priority 2"] || 0} accent="bg-sky-300 text-sky-950" />
-              <StatPill label="Hold" value={counts["Hold"] || 0} accent="bg-amber-300 text-amber-950" />
+              <StatPill label="Gate 1" value={counts.gate1 || 0} accent="bg-slate-300 text-slate-900" />
+              <StatPill label="Gate 2" value={counts.gate2 || 0} accent="bg-sky-300 text-sky-950" />
+              <StatPill label="Gate 3" value={counts.gate3 || 0} accent="bg-violet-300 text-violet-950" />
+              <StatPill label="Launched" value={counts.launched || 0} accent="bg-emerald-300 text-emerald-950" />
             </div>
           </div>
 
           <div className="grid gap-3 border-t border-white/15 pt-3 sm:grid-cols-1">
-            <FilterGroup label="Priority">
-              {PRIORITY_TABS.map((tab) => {
+            <FilterGroup label="Stage">
+              {STAGE_TABS.map((tab) => {
                 const count = tab.key ? counts[tab.key] ?? 0 : counts.all;
-                const isActive = priorityFilter === tab.key;
+                const isActive = stageFilter === tab.key;
                 return (
                   <button
                     key={tab.key || "all"}
                     type="button"
                     role="tab"
                     aria-selected={isActive}
-                    onClick={() => setPriorityFilter(tab.key)}
+                    onClick={() => setStageFilter(tab.key)}
                     className={["rounded px-2 py-1 text-[11px] font-semibold transition", isActive ? TAB_ACTIVE : TAB_IDLE].join(" ")}
                   >
                     {tab.label} ({count})
@@ -265,7 +292,7 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
             {hasActiveFilters ? "Nothing in this filter" : "No requests yet"}
           </p>
           <p className="mt-2 text-sm text-slate-500 dark:text-slate-400">
-            {hasActiveFilters ? "Try another priority, date range, or search term." : "Start one with “+ New Request” above."}
+            {hasActiveFilters ? "Try another stage, date range, or search term." : "Start one with “+ New Request” above."}
           </p>
         </div>
       ) : (
@@ -278,11 +305,12 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
                   <Link to={`/npd/requests/${r.id}`} className="font-semibold text-[#0B3EAF] hover:underline dark:text-[#A7D344]">
                     {r.request_number}
                   </Link>
-                  <PriorityBadge tier={r.priority_tier} score={r.weighted_score} />
+                  <StageBadge request={r} />
                 </div>
                 <div className="mt-1 text-[11px] font-semibold leading-snug text-slate-900 dark:text-white">{r.product_name}</div>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">{r.customer_name}</div>
                 <div className="mt-2 flex flex-wrap items-center gap-1">
+                  <PriorityBadge tier={r.priority_tier} score={r.weighted_score} />
                   {r.plant ? <span className={`${BADGE} bg-amber-100 text-amber-900 ring-1 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-800`}>{r.plant}</span> : null}
                   {r.channel ? <span className={`${BADGE} bg-sky-100 text-sky-900 ring-1 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-200 dark:ring-sky-800`}>{r.channel}</span> : null}
                 </div>
@@ -315,9 +343,12 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
                 {filtered.map((r, rowIdx) => (
                   <tr key={r.id} className="group border-b border-slate-200/80 transition-colors dark:border-slate-700/50">
                     <td className={tdClass("id", rowIdx)}>
-                      <Link to={`/npd/requests/${r.id}`} className="font-semibold text-[#0B3EAF] hover:underline dark:text-[#A7D344]">
-                        {r.request_number}
-                      </Link>
+                      <div className="flex flex-col gap-1">
+                        <Link to={`/npd/requests/${r.id}`} className="font-semibold text-[#0B3EAF] hover:underline dark:text-[#A7D344]">
+                          {r.request_number}
+                        </Link>
+                        <StageBadge request={r} />
+                      </div>
                     </td>
                     <td className={tdClass("requester", rowIdx, "overflow-hidden")}>
                       <RequesterCell name={r.created_by_name} />

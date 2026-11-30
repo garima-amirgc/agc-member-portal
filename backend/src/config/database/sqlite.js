@@ -1923,6 +1923,30 @@ async function initDb() {
     console.log("[sqlite] npd_slt_users: OK");
   } catch (e) { console.error("[sqlite] npd_slt_users table:", e.message); }
 
+  // Per-gate admin rosters (2026-11-27). See the matching migration (same
+  // names, same rationale) in config/database/postgres.js.
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate1_admins (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate2_admins (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate3_admins (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    console.log("[sqlite] npd_gate1_admins/npd_gate2_admins/npd_gate3_admins: OK");
+  } catch (e) { console.error("[sqlite] per-gate admin tables:", e.message); }
+
   // Who a specific request was actually sent to for decision (a subset of
   // npd_slt_users, chosen per-request by whoever submitted it). decided_at
   // is set on whichever row belongs to the person who actually acted — the
@@ -2057,6 +2081,110 @@ async function initDb() {
     console.log("[sqlite] npd_gate2_task_dependencies: OK");
   } catch (e) { console.error("[sqlite] npd_gate2_task_dependencies table:", e.message); }
 
+  // Gate 2 task "Assigned to" (2026-11-24). See the matching migration
+  // (same name, same rationale) in config/database/postgres.js.
+  try {
+    rawDb.exec("ALTER TABLE npd_gate2_tasks ADD COLUMN assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL");
+  } catch {}
+
+  // One-time cleanup (2026-11-24). See the matching migration (same name,
+  // same rationale, same portal_settings guard) in config/database/postgres.js.
+  try {
+    const migrated = rawDb
+      .prepare("SELECT 1 FROM portal_settings WHERE setting_key = 'gate2_dependency_hardcode_cleanup' LIMIT 1")
+      .get();
+    if (!migrated) {
+      rawDb.exec("DELETE FROM npd_gate2_task_dependencies");
+      rawDb.exec(
+        `INSERT INTO portal_settings (setting_key, setting_value, updated_at)
+         VALUES ('gate2_dependency_hardcode_cleanup', '1', datetime('now'))`
+      );
+    }
+  } catch {}
+
+  // Gate 2 "Owner" admin-curated picklist (2026-11-27). See the matching
+  // migration (same name, same rationale) in config/database/postgres.js.
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate2_owner_options (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        name TEXT NOT NULL,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(name)
+      )`
+    );
+    console.log("[sqlite] npd_gate2_owner_options: OK");
+  } catch (e) { console.error("[sqlite] npd_gate2_owner_options table:", e.message); }
+
+  // Gate 3 — Launch Execution Tracker (2026-11-24). See the matching
+  // migration (same names, same rationale) in config/database/postgres.js,
+  // and the big design comment at the top of
+  // backend/src/services/npdGate3.service.js.
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN gate3_status TEXT CHECK(gate3_status IS NULL OR gate3_status IN ('in_progress','completed'))"); } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN gate3_started_at TEXT"); } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN gate3_completed_at TEXT"); } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN gate3_completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL"); } catch {}
+
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate3_task_library (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        step_number INTEGER NOT NULL,
+        department TEXT NOT NULL,
+        task_name TEXT NOT NULL,
+        default_duration_days INTEGER,
+        default_predecessor_step INTEGER,
+        notes TEXT,
+        sort_order INTEGER NOT NULL DEFAULT 0,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        UNIQUE(step_number)
+      )`
+    );
+    console.log("[sqlite] npd_gate3_task_library: OK");
+  } catch (e) { console.error("[sqlite] npd_gate3_task_library table:", e.message); }
+
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate3_tasks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_id INTEGER NOT NULL REFERENCES npd_requests(id) ON DELETE CASCADE,
+        step_number INTEGER NOT NULL,
+        department TEXT,
+        task_name TEXT NOT NULL,
+        owner_name TEXT,
+        predecessor_step INTEGER,
+        planned_start TEXT,
+        planned_end TEXT,
+        actual_start TEXT,
+        actual_end TEXT,
+        status_override TEXT CHECK(status_override IS NULL OR status_override IN ('on_hold','complete')),
+        notes TEXT,
+        library_step_number INTEGER,
+        created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        updated_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        deleted_at TEXT,
+        deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        UNIQUE(request_id, step_number)
+      )`
+    );
+    console.log("[sqlite] npd_gate3_tasks: OK");
+  } catch (e) { console.error("[sqlite] npd_gate3_tasks table:", e.message); }
+
+  // Gate 3 task "Assigned to" (2026-11-27). See the matching migration (same
+  // name, same rationale) in config/database/postgres.js.
+  try {
+    rawDb.exec("ALTER TABLE npd_gate3_tasks ADD COLUMN assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL");
+  } catch {}
+
   // Master Calendar email subscription — one admin-configured row (always
   // id=1) controlling an automatic "send the whole calendar as an Excel
   // attachment" digest email. See sltCalendar.service.js. Mirrors the
@@ -2179,6 +2307,8 @@ async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_npd_gate2_tasks_request ON npd_gate2_tasks (request_id);
       CREATE INDEX IF NOT EXISTS idx_npd_gate2_task_deps_task ON npd_gate2_task_dependencies (task_id);
       CREATE INDEX IF NOT EXISTS idx_npd_gate2_task_deps_depends_on ON npd_gate2_task_dependencies (depends_on_task_id);
+      CREATE INDEX IF NOT EXISTS idx_npd_gate3_tasks_request ON npd_gate3_tasks (request_id);
+      CREATE INDEX IF NOT EXISTS idx_npd_requests_gate3_status ON npd_requests (gate3_status);
     `);
   } catch {}
 

@@ -6,15 +6,18 @@ import api, { postNpdAttachment } from "../services/api";
 import { friendlyErrorMessage } from "../services/friendlyError";
 import NpdScorecardForm, { npdRequestToForm } from "../components/npd/NpdScorecardForm";
 import NpdGate2Panel from "../components/npd/NpdGate2Panel";
+import NpdGate3Panel, { GATE3_VIEWS } from "../components/npd/NpdGate3Panel";
+import NpdStageTracker from "../components/npd/NpdStageTracker";
 import { npdPriorityBadgeClass } from "../utils/npdScoring";
-import { npdGate2DecisionBadge } from "../constants/npd";
 import { useAuth } from "../context/AuthContext";
 
 const FIELD = "rounded border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900";
 
+// Documents/Comments/Activity are metadata about the request, not a stage in
+// the launch itself — those three stay a small secondary tab row. Moving
+// between Gate 1/2/3 happens via the NpdStageTracker above instead (added
+// 2026-11-24), which also shows at a glance where a launch actually stands.
 const TABS = [
-  { key: "overview", label: "Overview" },
-  { key: "gate2", label: "Gate 2" },
   { key: "documents", label: "Documents" },
   { key: "comments", label: "Comments" },
   { key: "activity", label: "Activity History" },
@@ -36,6 +39,24 @@ export default function NpdRequestDetailPage() {
   // isn't wiped out the moment this page's data finishes loading.
   const [sltError, setSltError] = useState(() => location.state?.sltError || "");
   const [tab, setTab] = useState("overview");
+  // Which gate (overview/gate2/gate3) the Stage Tracker last pointed at —
+  // kept separate from `tab` so that switching to Documents/Comments/
+  // Activity History doesn't lose track of which gate's content "Main"
+  // should jump back to. Updated together with `tab` whenever a Stage
+  // Tracker node is clicked; left alone when a Main/Documents/Comments/
+  // Activity sub-tab below it is clicked instead. (2026-11-24 — the gate's
+  // own content became a real first tab here, alongside Documents/Comments/
+  // Activity History, all in one consistently-styled tab bar, instead of
+  // always showing above a separate little pill row.)
+  const [activeGateTab, setActiveGateTab] = useState("overview");
+  // Which Gate 3 sub-view (Project Dashboard/Gantt View/Launch Plan/Task
+  // Library) is showing. Used to be NpdGate3Panel's own internal state,
+  // rendered as a second tab row stacked directly under this page's Main/
+  // Documents/Comments/Activity History row — reported as confusing
+  // (2026-11-29: "i don't want 2 tabs section"). Lifted up here so those
+  // four can be folded into this single outer tab row instead, right where
+  // the generic "Main" button sits for every other gate.
+  const [gate3View, setGate3View] = useState("dashboard");
 
   useEffect(() => {
     if (location.state?.sltError) {
@@ -86,40 +107,33 @@ export default function NpdRequestDetailPage() {
   }
   if (!request) return null;
 
+  const selectGate = (key) => {
+    setTab(key);
+    setActiveGateTab(key);
+  };
+
   return (
     <div className={PAGE_SHELL}>
-      <div className="flex flex-wrap items-start justify-between gap-3">
+      <div className="card flex flex-wrap items-start justify-between gap-3 p-4 sm:p-5">
         <PageHeader
           title={`${request.request_number} — ${request.product_name}`}
           subtitle={request.customer_name}
         />
         <div className="flex items-center gap-2">
-          {request.priority_tier ? (
-            <span
-              className={`rounded-full px-3 py-1 text-xs font-semibold ${npdPriorityBadgeClass(request.priority_tier)}`}
-              title={`Gate 1 Weighted Score: ${request.weighted_score}`}
-            >
-              {request.priority_tier} ({request.weighted_score})
-            </span>
-          ) : null}
-          {request.review_status === "approved"
-            ? (() => {
-                const [label, cls] = npdGate2DecisionBadge(request.gate2_status);
-                return <span className={`rounded-full px-3 py-1 text-xs font-semibold ${cls}`}>{label}</span>;
-              })()
-            : null}
           <button
             type="button"
             onClick={deleteRequest}
-            className="rounded border border-red-300 px-3 py-1.5 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:text-red-300"
+            className="btn-danger"
           >
             Delete
           </button>
-          <Link to="/npd" className="text-sm text-[#0B3EAF] underline dark:text-[#A7D344]">
+          <Link to="/npd" className="text-sm font-semibold text-[#0B3EAF] underline dark:text-[#A7D344]">
             ← All requests
           </Link>
         </div>
       </div>
+
+      <NpdStageTracker request={request} activeTab={activeGateTab} onSelectTab={selectGate} />
 
       {error ? (
         <div className="rounded border border-red-200 bg-red-50 p-3 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
@@ -144,6 +158,37 @@ export default function NpdRequestDetailPage() {
       ) : null}
 
       <div className="flex flex-wrap gap-1 border-b border-slate-200 dark:border-slate-800">
+        {activeGateTab === "gate3" ? (
+          GATE3_VIEWS.map((v) => (
+            <button
+              key={v.key}
+              type="button"
+              onClick={() => {
+                setTab("gate3");
+                setGate3View(v.key);
+              }}
+              className={`rounded-t px-4 py-2 text-sm font-semibold ${
+                tab === "gate3" && gate3View === v.key
+                  ? "border-b-2 border-[#0B3EAF] text-[#0B3EAF] dark:border-[#A7D344] dark:text-[#A7D344]"
+                  : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+              }`}
+            >
+              {v.label}
+            </button>
+          ))
+        ) : (
+          <button
+            type="button"
+            onClick={() => setTab(activeGateTab)}
+            className={`rounded-t px-4 py-2 text-sm font-semibold ${
+              tab === activeGateTab
+                ? "border-b-2 border-[#0B3EAF] text-[#0B3EAF] dark:border-[#A7D344] dark:text-[#A7D344]"
+                : "text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+            }`}
+          >
+            Main
+          </button>
+        )}
         {TABS.map((t) => (
           <button
             key={t.key}
@@ -162,6 +207,9 @@ export default function NpdRequestDetailPage() {
 
       {tab === "overview" ? <OverviewTab request={request} onUpdated={setRequest} /> : null}
       {tab === "gate2" ? <NpdGate2Panel requestId={request.id} onRequestChanged={setRequest} /> : null}
+      {tab === "gate3" ? (
+        <NpdGate3Panel requestId={request.id} onRequestChanged={setRequest} view={gate3View} onViewChange={setGate3View} />
+      ) : null}
       {tab === "documents" ? <DocumentsTab request={request} onUpdated={setRequest} /> : null}
       {tab === "comments" ? <CommentsTab request={request} onUpdated={setRequest} /> : null}
       {tab === "activity" ? <ActivityTab request={request} /> : null}
@@ -177,6 +225,15 @@ function OverviewTab({ request, onUpdated }) {
   const [editing, setEditing] = useState(false);
   const [form, setForm] = useState(() => npdRequestToForm(request));
   const [sltOptions, setSltOptions] = useState([]);
+  // The scoring-rules version THIS request is actually locked to — never
+  // whatever's currently active — so the live preview while editing matches
+  // what Save will actually recompute with (updateRequest re-scores against
+  // request.scoring_config_version_id, not the current active config; see
+  // "Gate 1 scoring rules made configurable"). A null version id (request
+  // scored before this feature existed, or never customized) correctly
+  // stays undefined here, which previewScorecard treats as the defaults —
+  // the same thing getScoringConfigById(null) resolves to server-side.
+  const [scoringConfig, setScoringConfig] = useState(undefined);
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState("");
 
@@ -188,6 +245,17 @@ function OverviewTab({ request, onUpdated }) {
       .get("/npd/slt-users")
       .then(({ data }) => setSltOptions(Array.isArray(data) ? data : []))
       .catch(() => setSltOptions([]));
+    if (request.scoring_config_version_id) {
+      api
+        .get("/npd/scoring-config/history")
+        .then(({ data }) => {
+          const match = Array.isArray(data) ? data.find((v) => v.id === request.scoring_config_version_id) : null;
+          setScoringConfig(match?.config);
+        })
+        .catch(() => setScoringConfig(undefined));
+    } else {
+      setScoringConfig(undefined);
+    }
   };
 
   const update = (key, value) => setForm((f) => ({ ...f, [key]: value }));
@@ -243,21 +311,12 @@ function OverviewTab({ request, onUpdated }) {
             {error}
           </div>
         ) : null}
-        <NpdScorecardForm form={form} onChange={update} submitting={saving} sltOptions={sltOptions} />
+        <NpdScorecardForm form={form} onChange={update} submitting={saving} sltOptions={sltOptions} scoringConfig={scoringConfig} />
         <div className="flex gap-2">
-          <button
-            type="submit"
-            disabled={saving}
-            className="rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
-          >
+          <button type="submit" disabled={saving} className="btn-primary">
             {saving ? "Saving…" : "Save changes"}
           </button>
-          <button
-            type="button"
-            onClick={() => setEditing(false)}
-            disabled={saving}
-            className="rounded border border-slate-300 px-4 py-2 text-sm font-semibold text-slate-700 dark:border-slate-700 dark:text-slate-200"
-          >
+          <button type="button" onClick={() => setEditing(false)} disabled={saving} className="btn-secondary">
             Cancel
           </button>
         </div>
@@ -384,40 +443,36 @@ function SltReviewPanel({ request, onUpdated, onEdit }) {
 
       {myPendingAssignment ? (
         <div className="mb-3 flex flex-wrap gap-2">
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => decide("approved")}
-            className="rounded bg-emerald-600 px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
-          >
+          <button type="button" disabled={busy} onClick={() => decide("approved")} className="btn-success">
             Approve
           </button>
           <button
             type="button"
             disabled={busy}
             onClick={() => decide("hold")}
-            className="rounded bg-amber-500 px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
+            className="rounded-full bg-amber-500 px-3.5 py-1.5 text-sm font-semibold text-white transition hover:opacity-90 disabled:opacity-60"
           >
             Hold — Need More Info
           </button>
-          <button
-            type="button"
-            disabled={busy}
-            onClick={() => decide("rejected")}
-            className="rounded border border-red-300 px-4 py-2 text-sm font-semibold text-red-700 hover:bg-red-50 disabled:opacity-60 dark:border-red-900/60 dark:text-red-300"
-          >
+          <button type="button" disabled={busy} onClick={() => decide("rejected")} className="btn-danger">
             Reject
           </button>
         </div>
       ) : null}
 
-      <p className="text-sm text-slate-500 dark:text-slate-400">
-        To {request.review_status ? "resubmit this to SLT" : "send this to SLT"}, click{" "}
-        <button type="button" onClick={onEdit} className="font-semibold text-[#0B3EAF] underline dark:text-[#A7D344]">
-          Edit
-        </button>{" "}
-        above, pick SLT approver(s) at the bottom of the form, and save.
-      </p>
+      {request.can_edit !== false ? (
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          To {request.review_status ? "resubmit this to SLT" : "send this to SLT"}, click{" "}
+          <button type="button" onClick={onEdit} className="font-semibold text-[#0B3EAF] underline dark:text-[#A7D344]">
+            Edit
+          </button>{" "}
+          above, pick SLT approver(s) at the bottom of the form, and save.
+        </p>
+      ) : (
+        <p className="text-sm text-slate-500 dark:text-slate-400">
+          Only a Gate 1 Admin or this request's creator can submit it for SLT review.
+        </p>
+      )}
     </section>
   );
 }
@@ -457,13 +512,15 @@ function ScorecardSummary({ request, onEdit }) {
               Not yet scored
             </span>
           )}
-          <button
-            type="button"
-            onClick={onEdit}
-            className="rounded border border-[#0B3EAF] px-3 py-1.5 text-xs font-semibold text-[#0B3EAF] hover:bg-[#0B3EAF]/5 dark:border-[#A7D344] dark:text-[#A7D344]"
-          >
-            Edit
-          </button>
+          {/* can_edit (2026-11-27): a Gate 1 Admin, or whoever created this
+              request — see canEditRequest in npdWorkflow.service.js. Hidden
+              rather than disabled so it's not a dead click that just trips
+              the server's 403. */}
+          {request.can_edit !== false ? (
+            <button type="button" onClick={onEdit} className="btn-outline">
+              Edit
+            </button>
+          ) : null}
         </div>
       </div>
       <dl className="grid grid-cols-1 gap-x-6 gap-y-3 sm:grid-cols-2 lg:grid-cols-4">
@@ -526,7 +583,7 @@ function DocumentsTab({ request, onUpdated }) {
           {error}
         </div>
       ) : null}
-      <label className="mb-4 inline-block cursor-pointer rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90">
+      <label className="btn-primary mb-4 inline-flex cursor-pointer">
         {uploading ? "Uploading…" : "Upload document"}
         <input type="file" className="hidden" onChange={onFileChange} disabled={uploading} />
       </label>
@@ -586,12 +643,7 @@ function CommentsTab({ request, onUpdated }) {
           value={comment}
           onChange={(e) => setComment(e.target.value)}
         />
-        <button
-          type="button"
-          onClick={post}
-          disabled={posting || !comment.trim()}
-          className="rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
-        >
+        <button type="button" onClick={post} disabled={posting || !comment.trim()} className="btn-primary">
           Post
         </button>
       </div>

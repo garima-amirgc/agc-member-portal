@@ -1145,6 +1145,34 @@ async function migrateColumns(client) {
       user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
       created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
     )`,
+    // Per-gate admin rosters (2026-11-27) — "for each gate I should be able
+    // to select the admin" + "assigned person should only be able to edit
+    // their assigned task". Same allowlist shape as npd_access_users above,
+    // but these three confer FULL edit/manage control over their one gate
+    // specifically (add/edit/delete tasks, manage dependencies, submit for
+    // sign-off, complete/reopen), not module access generally. Anyone with
+    // ordinary NPD access who ISN'T on a gate's admin list can still view
+    // everything in that gate read-only; see npdWorkflow.service.js's
+    // isGate1Admin / npdGate2.service.js's isGate2Admin /
+    // npdGate3.service.js's isGate3Admin for exactly what each unlocks:
+    //   - Gate 1: an admin can edit/submit ANY request; a non-admin can
+    //     still edit/submit only the request THEY created.
+    //   - Gate 2/3: an admin can create/delete tasks, set dependencies,
+    //     submit/decide/complete; a non-admin can only edit the handful of
+    //     fields (status, dates, progress, notes, owner_name) on a task
+    //     whose real-user "Assigned to" is them.
+    `CREATE TABLE IF NOT EXISTS npd_gate1_admins (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS npd_gate2_admins (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )`,
+    `CREATE TABLE IF NOT EXISTS npd_gate3_admins (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )`,
     // Who a specific request was actually sent to for decision (a subset of
     // npd_slt_users, chosen per-request by whoever submitted it). decided_at
     // is set on whichever row belongs to the person who actually acted —
@@ -1287,6 +1315,109 @@ async function migrateColumns(client) {
     "CREATE INDEX IF NOT EXISTS idx_npd_gate2_tasks_request ON npd_gate2_tasks (request_id)",
     "CREATE INDEX IF NOT EXISTS idx_npd_gate2_task_deps_task ON npd_gate2_task_dependencies (task_id)",
     "CREATE INDEX IF NOT EXISTS idx_npd_gate2_task_deps_depends_on ON npd_gate2_task_dependencies (depends_on_task_id)",
+    // Gate 2 task "Assigned to" (2026-11-24) — a separate, optional, real
+    // system-user field for notification purposes only. owner_name above
+    // stays exactly as-is (free text, often several names like "Ali /
+    // Adam" copied straight from the source workbook, with no reliable way
+    // to match it to a login) — this is deliberately a second field, not a
+    // replacement. When set, the assigned user gets emailed (and sees a
+    // dashboard badge) the moment every task this one depends on is marked
+    // Completed. See npdGate2.service.js for the notification logic.
+    "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    // Gate 2 "Owner" admin-curated picklist (2026-11-27) — supplements the
+    // Owner field's self-learning per-project autocomplete (which only
+    // suggests names already typed on that specific request) with a
+    // standing, admin-managed reference list, same idea as the source
+    // workbook's "Lists" tab Owners column. This is purely a suggestion
+    // source: owner_name on npd_gate2_tasks stays free text (still allows
+    // "Ali / Adam"-style combined entries with no reliable user mapping),
+    // and is NOT the same as assigned_user_id above (the real-user
+    // "Assigned to" picker). Same simple admin-picklist shape as
+    // npd_gate3_task_library below, minus the task-specific columns.
+    `CREATE TABLE IF NOT EXISTS npd_gate2_owner_options (
+      id SERIAL PRIMARY KEY,
+      name TEXT NOT NULL,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(name)
+    )`,
+    // Gate 3 — Launch Execution Tracker (2026-11-24). Source: Garima's
+    // "Launch_Project_Tracker.xlsx" — a per-launch project plan (Project
+    // Dashboard / Gantt View / Launch Plan / Task Library tabs). See the big
+    // design comment at the top of npdGate3.service.js for the full
+    // rationale (status/delay/forecast-end engine mirrors the workbook's own
+    // formulas exactly; predecessors are matched within a request by
+    // step_number, same as the workbook's Project|Step# key). Gate 3 unlocks
+    // once a request's gate2_status is 'approved' — same pattern as Gate 2
+    // unlocking off review_status='approved'.
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS gate3_status TEXT CHECK (gate3_status IS NULL OR gate3_status IN ('in_progress','completed'))",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS gate3_started_at TIMESTAMPTZ",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS gate3_completed_at TIMESTAMPTZ",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS gate3_completed_by INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    // Master task library (the workbook's "Task Library" tab) — a picklist
+    // template admins can maintain. Purely a starting point: copying a row
+    // onto a project's Launch Plan (npd_gate3_tasks below) snapshots its
+    // fields at that moment, so editing or deleting a library row later never
+    // changes a task already added to any request — same "template, not a
+    // live link" relationship the workbook itself describes ("pick from here
+    // for each project... adjust per project on the Launch Plan").
+    `CREATE TABLE IF NOT EXISTS npd_gate3_task_library (
+      id SERIAL PRIMARY KEY,
+      step_number INTEGER NOT NULL,
+      department TEXT NOT NULL,
+      task_name TEXT NOT NULL,
+      default_duration_days INTEGER,
+      default_predecessor_step INTEGER,
+      notes TEXT,
+      sort_order INTEGER NOT NULL DEFAULT 0,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      UNIQUE(step_number)
+    )`,
+    // One row per launch-plan task per request (the workbook's "Launch Plan"
+    // tab, one project at a time). step_number is this request's own local
+    // numbering — unique per request, not global — and is what
+    // predecessor_step points at within the SAME request, mirroring the
+    // workbook's Project|Step# lookup key exactly. library_step_number is
+    // only kept for traceability back to which task-library row (if any)
+    // this was copied from; it is never read back from the library after
+    // creation. status/delay/forecast-end/dependency-check are computed at
+    // read time in npdGate3.service.js, never stored — see that file.
+    `CREATE TABLE IF NOT EXISTS npd_gate3_tasks (
+      id SERIAL PRIMARY KEY,
+      request_id INTEGER NOT NULL REFERENCES npd_requests(id) ON DELETE CASCADE,
+      step_number INTEGER NOT NULL,
+      department TEXT,
+      task_name TEXT NOT NULL,
+      owner_name TEXT,
+      predecessor_step INTEGER,
+      planned_start TEXT,
+      planned_end TEXT,
+      actual_start TEXT,
+      actual_end TEXT,
+      status_override TEXT CHECK (status_override IS NULL OR status_override IN ('on_hold','complete')),
+      notes TEXT,
+      library_step_number INTEGER,
+      created_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      updated_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      updated_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      deleted_at TIMESTAMPTZ,
+      deleted_by INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      UNIQUE(request_id, step_number)
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_npd_gate3_tasks_request ON npd_gate3_tasks (request_id)",
+    // Gate 3 task "Assigned to" (2026-11-27) — same real-user notification
+    // field as Gate 2's, added so "a non-admin can only edit their own
+    // assigned task" is actually enforceable here too (owner_name stays
+    // free text and unrestricted, same reasons as Gate 2's).
+    "ALTER TABLE npd_gate3_tasks ADD COLUMN IF NOT EXISTS assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "CREATE INDEX IF NOT EXISTS idx_npd_requests_gate3_status ON npd_requests (gate3_status)",
     // Master Calendar email subscription — one admin-configured row (always
     // id=1) controlling an automatic "send the whole calendar as an Excel
     // attachment" digest email. See sltCalendar.service.js's
@@ -1761,6 +1892,31 @@ async function initDb() {
     // The one-time Management Approval approver seed (npd_approver_config)
     // was removed on 2026-11-07 along with the 13-step pipeline it fed —
     // that table no longer exists.
+
+    // One-time cleanup (2026-11-24): every Gate 2 task's dependency, on
+    // every request whose Gate 2 tab had already been opened, was seeded
+    // from a hardcoded template (T-002 depends on T-001, T-003 on
+    // T-001+T-002, etc.) before today's fix made dependencies fully
+    // owner-decided (see the DEFAULT_GATE2_TASK_TEMPLATE comment and
+    // setTaskDependencies in npdGate2.service.js). Those seeded edges are
+    // indistinguishable from a genuine choice once written, and Garima
+    // confirmed clearing them everywhere rather than trying to guess which
+    // ones to keep — so this wipes every existing Gate 2 task dependency
+    // edge exactly once; every task on every request starts with none,
+    // same as a brand-new request, and owners pick again from there.
+    // Guarded by a portal_settings flag so it runs only once and never
+    // touches a dependency added after this point.
+    const gate2DepCleanup = await client.query(
+      "SELECT 1 FROM portal_settings WHERE setting_key = 'gate2_dependency_hardcode_cleanup' LIMIT 1"
+    );
+    if (gate2DepCleanup.rows.length === 0) {
+      await client.query("DELETE FROM npd_gate2_task_dependencies");
+      await client.query(
+        `INSERT INTO portal_settings (setting_key, setting_value, updated_at)
+         VALUES ('gate2_dependency_hardcode_cleanup', '1', NOW())
+         ON CONFLICT (setting_key) DO NOTHING`
+      );
+    }
   } finally {
     client.release();
   }

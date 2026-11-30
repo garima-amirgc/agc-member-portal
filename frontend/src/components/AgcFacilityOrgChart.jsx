@@ -73,7 +73,7 @@ const TOP = [
 ];
 
 const SPINE_ROWS = [
-  { side: "right", name: "Adam Aziz", title: "Director of Operations", photoSrc: orgChartAssetUrl("org-chart/adam-aziz.png") },
+  { side: "right", name: "Adam Aziz", title: "Vice President of Operations", photoSrc: orgChartAssetUrl("org-chart/adam-aziz.png") },
   { side: "left", name: "Tatiana Bairydost", title: "Plant Manager — AQM", photoSrc: orgChartAssetUrl("org-chart/tatiana-bairydost.png") },
   {
     side: "right",

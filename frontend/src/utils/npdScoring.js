@@ -5,6 +5,32 @@
 // gets stored, so a mismatch here is a cosmetic preview glitch, never a data
 // integrity issue. Keep this in sync with the backend module if the Scoring
 // Guide's thresholds or weights ever change.
+//
+// 2026-11-24 — fixed to actually use the real, configurable scoring rules
+// (see "Gate 1 scoring rules made configurable", 2026-11-15) instead of
+// always previewing with the original hardcoded defaults below. Every
+// function here now takes an optional `config` shaped exactly like the
+// backend's DEFAULT_SCORING_CONFIG (same field names); omitting it falls
+// back to these defaults, so nothing changes for a caller that hasn't been
+// updated to pass one in.
+
+export const DEFAULT_SCORING_CONFIG = {
+  weights: {
+    volumeScore: 15,
+    revenueScore: 15,
+    gpDollarScore: 25,
+    gpPercentScore: 10,
+    strategicFitScore: 10,
+    customerMarketValueScore: 5,
+    complexityScore: 10,
+    speedToMarketScore: 10,
+  },
+  volumeThresholds: [100000, 250000, 500000, 1000000],
+  revenueThresholds: [500000, 1000000, 2000000, 3000000],
+  gpDollarThresholds: [100000, 250000, 500000, 750000],
+  gpPercentThresholds: [0.06, 0.07, 0.12, 0.15],
+  priorityCutoffs: { priority1: 80, priority2: 65, review: 50 },
+};
 
 function toFiniteNumber(v) {
   if (v === null || v === undefined || v === "") return null;
@@ -20,101 +46,94 @@ function toManualScore(v) {
   return rounded;
 }
 
-function scoreVolume(v) {
+// Mirrors the backend's scoreFromAscendingThresholds exactly, including the
+// GP% metric's inclusive 3rd boundary (<=12%, not <12%) matching the source
+// workbook's own formula.
+function scoreFromAscendingThresholds(v, thresholds, inclusiveThirdBoundary) {
   const n = toFiniteNumber(v);
   if (n === null) return null;
-  if (n < 100000) return 1;
-  if (n < 250000) return 2;
-  if (n < 500000) return 3;
-  if (n < 1000000) return 4;
+  const [t0, t1, t2, t3] = thresholds;
+  if (n < t0) return 1;
+  if (n < t1) return 2;
+  if (inclusiveThirdBoundary ? n <= t2 : n < t2) return 3;
+  if (n < t3) return 4;
   return 5;
 }
 
-function scoreRevenue(v) {
-  const n = toFiniteNumber(v);
-  if (n === null) return null;
-  if (n < 500000) return 1;
-  if (n < 1000000) return 2;
-  if (n < 2000000) return 3;
-  if (n < 3000000) return 4;
-  return 5;
+function scoreVolume(v, config) {
+  return scoreFromAscendingThresholds(v, config.volumeThresholds, false);
 }
 
-function scoreGpDollars(v) {
-  const n = toFiniteNumber(v);
-  if (n === null) return null;
-  if (n < 100000) return 1;
-  if (n < 250000) return 2;
-  if (n < 500000) return 3;
-  if (n < 750000) return 4;
-  return 5;
+function scoreRevenue(v, config) {
+  return scoreFromAscendingThresholds(v, config.revenueThresholds, false);
+}
+
+function scoreGpDollars(v, config) {
+  return scoreFromAscendingThresholds(v, config.gpDollarThresholds, false);
 }
 
 // Accepts either a decimal fraction (0.11) or a plain percentage (11) —
 // matches the normalization the backend applies when it saves this field.
-function scoreGpPercent(v) {
+function scoreGpPercent(v, config) {
   let n = toFiniteNumber(v);
   if (n === null) return null;
   if (n > 1) n = n / 100;
-  if (n < 0.06) return 1;
-  if (n < 0.07) return 2;
-  if (n <= 0.12) return 3;
-  if (n < 0.15) return 4;
-  return 5;
+  return scoreFromAscendingThresholds(n, config.gpPercentThresholds, true);
 }
 
-const WEIGHTS = {
-  volumeScore: 15,
-  revenueScore: 15,
-  gpDollarScore: 25,
-  gpPercentScore: 10,
-  strategicFitScore: 10,
-  customerMarketValueScore: 5,
-  complexityScore: 10,
-  speedToMarketScore: 10,
-};
-
-function computeWeightedScore(scores) {
+function computeWeightedScore(scores, config) {
   let total = 0;
-  for (const key of Object.keys(WEIGHTS)) {
+  for (const key of Object.keys(DEFAULT_SCORING_CONFIG.weights)) {
     const s = scores[key];
     if (typeof s !== "number" || !Number.isFinite(s) || s < 1 || s > 5) return null;
-    total += (s / 5) * WEIGHTS[key];
+    const w = typeof config.weights?.[key] === "number" ? config.weights[key] : DEFAULT_SCORING_CONFIG.weights[key];
+    total += (s / 5) * w;
   }
   return Math.round(total * 10) / 10;
 }
 
-function classifyPriority(weightedScore) {
+function classifyPriority(weightedScore, config) {
   if (typeof weightedScore !== "number" || !Number.isFinite(weightedScore)) return null;
-  if (weightedScore >= 80) return "Priority 1";
-  if (weightedScore >= 65) return "Priority 2";
-  if (weightedScore >= 50) return "Review";
+  const cutoffs = config.priorityCutoffs || DEFAULT_SCORING_CONFIG.priorityCutoffs;
+  if (weightedScore >= cutoffs.priority1) return "Priority 1";
+  if (weightedScore >= cutoffs.priority2) return "Priority 2";
+  if (weightedScore >= cutoffs.review) return "Review";
   return "Hold";
 }
 
 // Takes the same raw field names used throughout the app (annual_volume_kg,
 // annual_revenue, ...) and returns a live preview: the 4 auto-scores, the
 // weighted score (or null until all 8 metrics are in), and the priority tier.
-export function previewScorecard(fields = {}) {
-  const volumeScore = scoreVolume(fields.annual_volume_kg);
-  const revenueScore = scoreRevenue(fields.annual_revenue);
-  const gpDollarScore = scoreGpDollars(fields.annual_gp_dollars);
-  const gpPercentScore = scoreGpPercent(fields.gp_percent);
+// `config` should be whichever scoring-rules version actually applies —
+// the current active one for a brand-new request, or the specific version
+// a request is already locked to when editing an existing one (see
+// NpdScorecardForm's scoringConfig prop and its two callers). Omitting it
+// previews against the original hardcoded defaults, same as before this
+// was wired up.
+export function previewScorecard(fields = {}, config = DEFAULT_SCORING_CONFIG) {
+  const cfg = config || DEFAULT_SCORING_CONFIG;
+  const volumeScore = scoreVolume(fields.annual_volume_kg, cfg);
+  const revenueScore = scoreRevenue(fields.annual_revenue, cfg);
+  const gpDollarScore = scoreGpDollars(fields.annual_gp_dollars, cfg);
+  const gpPercentScore = scoreGpPercent(fields.gp_percent, cfg);
   const strategicFitScore = toManualScore(fields.strategic_fit_score);
   const customerMarketValueScore = toManualScore(fields.customer_market_value_score);
   const complexityScore = toManualScore(fields.complexity_score);
   const speedToMarketScore = toManualScore(fields.speed_to_market_score);
 
-  const weightedScore = computeWeightedScore({
-    volumeScore,
-    revenueScore,
-    gpDollarScore,
-    gpPercentScore,
-    strategicFitScore,
-    customerMarketValueScore,
-    complexityScore,
-    speedToMarketScore,
-  });
+  const weightedScore = computeWeightedScore(
+    {
+      volumeScore,
+      revenueScore,
+      gpDollarScore,
+      gpPercentScore,
+      strategicFitScore,
+      customerMarketValueScore,
+      complexityScore,
+      speedToMarketScore,
+    },
+    cfg
+  );
 
   return {
     volumeScore,
@@ -122,7 +141,7 @@ export function previewScorecard(fields = {}) {
     gpDollarScore,
     gpPercentScore,
     weightedScore,
-    priorityTier: classifyPriority(weightedScore),
+    priorityTier: classifyPriority(weightedScore, cfg),
   };
 }
 
