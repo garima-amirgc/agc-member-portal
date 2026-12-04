@@ -10,9 +10,7 @@ import ItTicketsMonitorTable from "../components/ItTicketsMonitorTable";
 import TicketEditModal from "../components/TicketEditModal";
 import { ticketRequesterPhotoUrl } from "../utils/ticketUserAvatar";
 import {
-  FORM_FIELD,
   FORM_LABEL,
-  ISSUE_TYPE_PILL_STYLES,
   TICKET_PRIORITY_OPTIONS,
   issueTypeBadgeClass,
   priorityBadgeClass,
@@ -63,6 +61,14 @@ const MAX_TICKET_ATTACHMENTS = 5;
 const TICKET_ACCEPT =
   ".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.txt,.jpg,.jpeg,.png,.gif,.webp";
 
+// Same clean "Add calendar event"-style modal look the SLT boards use
+// (see CalendarEventFormModal / DecisionFormModal in SltTrackerV2.jsx and
+// SltDecisionBoard.jsx) — a plain white card, label-above-field grid,
+// instead of the form's old always-expanded, heavily color-branded section.
+const MODAL_FIELD =
+  "w-full rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm text-slate-900 shadow-sm focus:border-[#0B3EAF] focus:outline-none focus:ring-1 focus:ring-[#0B3EAF] dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100";
+const MODAL_LABEL = "mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400";
+
 function parseTicketAttachments(ticket) {
   return parseTicketAttachmentsRaw(ticket?.attachments);
 }
@@ -96,6 +102,12 @@ export default function ItTicketsPage() {
   const [uploadError, setUploadError] = useState("");
   const [editingTicket, setEditingTicket] = useState(null);
   const [deletingId, setDeletingId] = useState(null);
+  // "Raise a ticket" used to be a permanently-expanded section under the
+  // table — now it's the same form, unchanged, just shown in a modal behind
+  // the board's "+ Raise a Ticket" button (passed to ItTicketsMonitorTable
+  // as onRaiseTicket below), matching how the SLT boards gate their "+ Add
+  // X" forms behind a button instead of always showing them.
+  const [showRaiseForm, setShowRaiseForm] = useState(false);
 
   const load = useCallback(async ({ silent = false } = {}) => {
     if (!silent) setLoading(true);
@@ -303,6 +315,7 @@ export default function ItTicketsPage() {
         onEdit={setEditingTicket}
         deletingId={deletingId}
         currentUser={user}
+        onRaiseTicket={() => setShowRaiseForm(true)}
       />
 
       <TicketEditModal
@@ -314,204 +327,220 @@ export default function ItTicketsPage() {
         onSaved={saveEditedTicket}
       />
 
-      <section className="card no-title-underline overflow-hidden p-0 shadow-lg ring-1 ring-[rgba(11,62,175,0.08)] dark:ring-[rgba(167,211,68,0.12)]">
-          <div className="border-b border-[#082d82]/20 bg-gradient-to-r from-[rgba(167,211,68,0.35)] via-[rgba(167,211,68,0.2)] to-[rgba(11,62,175,0.08)] px-6 py-5 sm:px-8 sm:py-6 dark:from-[rgba(167,211,68,0.12)] dark:via-[rgba(11,62,175,0.2)] dark:to-transparent">
-            <h2 className="text-xl font-bold text-[#0B3EAF] dark:text-[#A7D344]">Raise a ticket</h2>
-            <p className="mt-1 text-sm text-slate-700 dark:text-slate-300">
-              Choose a category, describe the issue, and assign it to an IT team member.
-            </p>
-          </div>
-          <form className="agc-form space-y-6 px-6 py-7 sm:px-8 sm:py-8" onSubmit={onSubmit}>
-            {error ? (
-              <div className="rounded-xl border-2 border-[#E02B20]/40 bg-red-50 px-4 py-3 text-sm font-medium text-[#E02B20] dark:bg-red-950/40 dark:text-red-300">
-                {error}
-              </div>
-            ) : null}
-            {submittedTicketId ? (
-              <div className="rounded-xl border-2 border-[#A7D344]/50 bg-[rgba(167,211,68,0.15)] px-4 py-3 text-sm font-semibold text-[#1a3d00] dark:bg-[rgba(167,211,68,0.12)] dark:text-[#A7D344]">
-                Ticket #{submittedTicketId} was submitted successfully.
-              </div>
-            ) : null}
-            <div>
-              <span className={FORM_LABEL}>Issue type</span>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3 lg:grid-cols-5">
-                {ISSUE_TYPES.map((t) => {
-                  const styles = ISSUE_TYPE_PILL_STYLES[t.value] || ISSUE_TYPE_PILL_STYLES.other;
-                  const selected = issueType === t.value;
-                  return (
-                    <button
-                      key={t.value}
-                      type="button"
-                      onClick={() => setIssueType(t.value)}
-                      className={[
-                        "rounded-xl border-2 px-3 py-3 text-center text-xs font-bold transition sm:text-sm",
-                        selected ? styles.active : styles.idle,
-                      ].join(" ")}
-                    >
-                      {t.label}
-                    </button>
-                  );
-                })}
-              </div>
-            </div>
-
-            <div>
-              <label className={FORM_LABEL} htmlFor="ticket-priority">
-                Priority
-              </label>
-              <select
-                id="ticket-priority"
-                className={FORM_FIELD}
-                value={priority}
-                onChange={(e) => setPriority(e.target.value)}
+      {showRaiseForm ? (
+        <div
+          className="fixed inset-0 z-[55] flex items-center justify-center bg-black/40 p-4"
+          role="dialog"
+          aria-modal="true"
+          aria-labelledby="raise-ticket-title"
+          onClick={() => setShowRaiseForm(false)}
+        >
+          <div
+            className="max-h-[90vh] w-full max-w-2xl overflow-y-auto rounded-lg bg-white p-5 shadow-xl dark:bg-slate-900"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="mb-4 flex items-center justify-between">
+              <h3 id="raise-ticket-title" className="text-base font-semibold text-slate-900 dark:text-white">
+                Raise a ticket
+              </h3>
+              <button
+                type="button"
+                onClick={() => setShowRaiseForm(false)}
+                className="rounded-full p-1 text-slate-400 hover:bg-slate-100 hover:text-slate-600 dark:hover:bg-slate-800"
               >
-                {TICKET_PRIORITY_OPTIONS.map((o) => (
-                  <option key={o.value} value={o.value}>
-                    {o.label}
-                  </option>
-                ))}
-              </select>
+                ✕
+              </button>
             </div>
 
-            {issueType === "other" ? (
-              <div>
-                <label className={FORM_LABEL}>Describe your issue</label>
-                <textarea
-                  className={`${FORM_FIELD} min-h-[140px]`}
-                  value={otherIssue}
-                  onChange={(e) => setOtherIssue(e.target.value)}
-                  placeholder="Type what you need help with…"
-                  required
-                />
-              </div>
-            ) : (
-              <>
-                <div>
-                  <label className={FORM_LABEL}>Title</label>
-                  <input
-                    className={FORM_FIELD}
-                    value={title}
-                    onChange={(e) => setTitle(e.target.value)}
-                    placeholder="e.g. VPN disconnects from home office"
-                    maxLength={200}
-                  />
+            <form onSubmit={onSubmit}>
+              {error ? (
+                <div className="mb-3 rounded border border-red-200 bg-red-50 p-2.5 text-sm text-red-800 dark:border-red-900/60 dark:bg-red-950/30 dark:text-red-200">
+                  {error}
                 </div>
-                <div>
-                  <label className={FORM_LABEL}>Details (optional)</label>
-                  <textarea
-                    className={`${FORM_FIELD} min-h-[120px]`}
-                    value={description}
-                    onChange={(e) => setDescription(e.target.value)}
-                    placeholder="Steps to reproduce, error messages, device name…"
-                  />
-                </div>
-              </>
-            )}
-
-            <div className="rounded-2xl border-2 border-dashed border-[rgba(11,62,175,0.2)] bg-[rgba(11,62,175,0.03)] p-5 dark:border-[rgba(167,211,68,0.25)] dark:bg-[rgba(167,211,68,0.04)]">
-              <label className={FORM_LABEL}>
-                Attachments (optional)
-              </label>
-              {uploadError ? (
-                <p className="mb-2 text-sm text-[#E02B20] dark:text-red-300">{uploadError}</p>
               ) : null}
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="btn-outline inline-flex cursor-pointer items-center justify-center rounded-full px-4 py-2.5 text-sm font-bold disabled:opacity-50">
-                  <input
-                    type="file"
-                    className="sr-only"
-                    accept={TICKET_ACCEPT}
-                    multiple
-                    disabled={uploadBusy || attachments.length >= MAX_TICKET_ATTACHMENTS}
-                    onChange={(e) => {
-                      void onAttachmentFiles(e.target.files);
-                      e.target.value = "";
-                    }}
-                  />
-                  {uploadBusy ? "Uploading…" : "Choose files"}
-                </label>
-                <span className="text-xs text-[#000000]/60 dark:text-white/50">
-                  {attachments.length}/{MAX_TICKET_ATTACHMENTS} attached
-                </span>
-              </div>
-              {attachments.length > 0 ? (
-                <ul className="mt-2 space-y-1.5 text-sm">
-                  {attachments.map((a, idx) => (
-                    <li
-                      key={`${a.url}-${idx}`}
-                      className="flex flex-wrap items-center justify-between gap-2 rounded-xl border-2 border-[rgba(11,62,175,0.12)] bg-white px-3 py-2 dark:border-[rgba(167,211,68,0.2)] dark:bg-[#1a1a1a]"
-                    >
-                      <span className="min-w-0 truncate font-medium text-[#0B3EAF] dark:text-[#A7D344]" title={a.name}>
+              {submittedTicketId ? (
+                <div className="mb-3 rounded border border-emerald-200 bg-emerald-50 p-2.5 text-sm font-medium text-emerald-800 dark:border-emerald-900/60 dark:bg-emerald-950/30 dark:text-emerald-200">
+                  Ticket #{submittedTicketId} was submitted successfully.
+                </div>
+              ) : null}
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div>
+                  <label className={MODAL_LABEL}>Issue type *</label>
+                  <select className={MODAL_FIELD} value={issueType} onChange={(e) => setIssueType(e.target.value)}>
+                    {ISSUE_TYPES.map((t) => (
+                      <option key={t.value} value={t.value}>
+                        {t.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label className={MODAL_LABEL} htmlFor="ticket-priority">
+                    Priority
+                  </label>
+                  <select
+                    id="ticket-priority"
+                    className={MODAL_FIELD}
+                    value={priority}
+                    onChange={(e) => setPriority(e.target.value)}
+                  >
+                    {TICKET_PRIORITY_OPTIONS.map((o) => (
+                      <option key={o.value} value={o.value}>
+                        {o.label}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                {issueType === "other" ? (
+                  <div className="sm:col-span-2">
+                    <label className={MODAL_LABEL}>Describe your issue *</label>
+                    <textarea
+                      rows={4}
+                      className={MODAL_FIELD}
+                      value={otherIssue}
+                      onChange={(e) => setOtherIssue(e.target.value)}
+                      placeholder="Type what you need help with…"
+                      required
+                    />
+                  </div>
+                ) : (
+                  <div>
+                    <label className={MODAL_LABEL}>Title *</label>
+                    <input
+                      className={MODAL_FIELD}
+                      value={title}
+                      onChange={(e) => setTitle(e.target.value)}
+                      placeholder="e.g. VPN disconnects from home office"
+                      maxLength={200}
+                    />
+                  </div>
+                )}
+
+                <div>
+                  <label className={MODAL_LABEL}>Assign to (IT) *</label>
+                  <select
+                    className={MODAL_FIELD}
+                    value={assigneeId}
+                    onChange={(e) => setAssigneeId(e.target.value)}
+                    required
+                    disabled={assignees.length === 0}
+                  >
+                    <option value="">{assignees.length === 0 ? "No IT staff available" : "Select IT staff…"}</option>
+                    {assignees.map((a) => (
+                      <option key={a.id} value={String(a.id)}>
                         {a.name}
-                      </span>
-                      <button
-                        type="button"
-                        className="shrink-0 text-xs font-semibold text-[#E02B20] underline"
-                        onClick={() => removeAttachment(idx)}
-                      >
-                        Remove
-                      </button>
-                    </li>
-                  ))}
-                </ul>
-              ) : null}
-            </div>
+                      </option>
+                    ))}
+                  </select>
+                  {assignees.length === 0 ? (
+                    <p className="mt-1 text-[11px] text-slate-500 dark:text-slate-400">
+                      No users with IT in their departments yet.
+                    </p>
+                  ) : null}
+                </div>
 
-            <div>
-              <label className={FORM_LABEL}>Assign to (IT)</label>
-              <select
-                className={FORM_FIELD}
-                value={assigneeId}
-                onChange={(e) => setAssigneeId(e.target.value)}
-                required
-                disabled={assignees.length === 0}
-              >
-                <option value="">{assignees.length === 0 ? "No IT staff available" : "Select IT staff…"}</option>
-                {assignees.map((a) => (
-                  <option key={a.id} value={String(a.id)}>
-                    {a.name}
-                  </option>
-                ))}
-              </select>
-              {assignees.length === 0 ? (
-                <p className="mt-2 text-sm text-[#000000]/70 dark:text-white/60">
-                  There are no users with IT in their departments yet. An admin can add IT under user departments.
-                </p>
-              ) : null}
-            </div>
-            {canSeeAll && allUsers.length > 0 && (
-              <div>
-                <label className={FORM_LABEL}>
-                  Submit on behalf of{" "}
-                  <span className="font-normal text-slate-400">(optional — IT staff only)</span>
-                </label>
-                <select
-                  className={FORM_FIELD}
-                  value={behalfOfUserId}
-                  onChange={(e) => setBehalfOfUserId(e.target.value)}
-                >
-                  <option value="">Submit as myself</option>
-                  {allUsers.map((u) => (
-                    <option key={u.id} value={String(u.id)}>
-                      {u.name}{u.email ? ` (${u.email})` : ""}
-                    </option>
-                  ))}
-                </select>
+                {issueType !== "other" ? (
+                  <div className="sm:col-span-2">
+                    <label className={MODAL_LABEL}>Details (optional)</label>
+                    <textarea
+                      rows={3}
+                      className={MODAL_FIELD}
+                      value={description}
+                      onChange={(e) => setDescription(e.target.value)}
+                      placeholder="Steps to reproduce, error messages, device name…"
+                    />
+                  </div>
+                ) : null}
+
+                {canSeeAll && allUsers.length > 0 ? (
+                  <div className="sm:col-span-2">
+                    <label className={MODAL_LABEL}>
+                      Submit on behalf of <span className="font-normal text-slate-400">(optional — IT staff only)</span>
+                    </label>
+                    <select className={MODAL_FIELD} value={behalfOfUserId} onChange={(e) => setBehalfOfUserId(e.target.value)}>
+                      <option value="">Submit as myself</option>
+                      {allUsers.map((u) => (
+                        <option key={u.id} value={String(u.id)}>
+                          {u.name}{u.email ? ` (${u.email})` : ""}
+                        </option>
+                      ))}
+                    </select>
+                  </div>
+                ) : null}
               </div>
-            )}
 
-            <div className="flex flex-wrap items-center gap-3 border-t border-slate-200/80 pt-6 dark:border-white/10">
-            <button
-              type="submit"
-              disabled={submitting || assignees.length === 0}
-              className="btn-primary min-h-[44px] px-8 text-base disabled:opacity-60"
-            >
-              {submitting ? "Submitting…" : "Submit ticket"}
-            </button>
-            <p className="text-xs text-slate-500 dark:text-slate-400">IT will be notified by email when configured.</p>
-            </div>
-          </form>
-        </section>
+              <div className="mt-4 rounded-md border border-dashed border-slate-300 bg-slate-50 p-3.5 dark:border-slate-700 dark:bg-slate-900/40">
+                <label className={MODAL_LABEL}>Attachments (optional)</label>
+                {uploadError ? <p className="mb-2 text-sm text-red-700 dark:text-red-300">{uploadError}</p> : null}
+                <div className="flex flex-wrap items-center gap-2">
+                  <label className="inline-flex cursor-pointer items-center justify-center rounded-md border border-slate-300 bg-white px-3 py-1.5 text-sm font-semibold text-slate-700 shadow-sm transition hover:bg-slate-50 disabled:opacity-50 dark:border-slate-700 dark:bg-slate-900 dark:text-slate-100">
+                    <input
+                      type="file"
+                      className="sr-only"
+                      accept={TICKET_ACCEPT}
+                      multiple
+                      disabled={uploadBusy || attachments.length >= MAX_TICKET_ATTACHMENTS}
+                      onChange={(e) => {
+                        void onAttachmentFiles(e.target.files);
+                        e.target.value = "";
+                      }}
+                    />
+                    {uploadBusy ? "Uploading…" : "Choose files"}
+                  </label>
+                  <span className="text-xs text-slate-500 dark:text-slate-400">
+                    {attachments.length}/{MAX_TICKET_ATTACHMENTS} attached
+                  </span>
+                </div>
+                {attachments.length > 0 ? (
+                  <ul className="mt-2 space-y-1.5 text-sm">
+                    {attachments.map((a, idx) => (
+                      <li
+                        key={`${a.url}-${idx}`}
+                        className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-slate-200 bg-white px-3 py-2 dark:border-slate-700 dark:bg-slate-900"
+                      >
+                        <span className="min-w-0 truncate font-medium text-slate-700 dark:text-slate-200" title={a.name}>
+                          {a.name}
+                        </span>
+                        <button
+                          type="button"
+                          className="shrink-0 text-xs font-semibold text-red-600 underline dark:text-red-400"
+                          onClick={() => removeAttachment(idx)}
+                        >
+                          Remove
+                        </button>
+                      </li>
+                    ))}
+                  </ul>
+                ) : null}
+              </div>
+
+              <div className="mt-4 flex flex-wrap items-center justify-between gap-3 border-t border-slate-200 pt-4 dark:border-white/10">
+                <p className="text-xs text-slate-500 dark:text-slate-400">IT will be notified by email when configured.</p>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setShowRaiseForm(false)}
+                    disabled={submitting}
+                    className="inline-flex items-center gap-1 rounded-full border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-600 transition hover:bg-slate-100 disabled:opacity-50 dark:border-slate-700 dark:text-slate-300 dark:hover:bg-slate-800"
+                  >
+                    Cancel
+                  </button>
+                  <button
+                    type="submit"
+                    disabled={submitting || assignees.length === 0}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-[#0B3EAF] px-4 py-1.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0a3399] disabled:opacity-50"
+                  >
+                    {submitting ? "Submitting…" : "Submit ticket"}
+                  </button>
+                </div>
+              </div>
+            </form>
+          </div>
+        </div>
+      ) : null}
 
         {submissionModalTicket ? (
           <div

@@ -565,6 +565,7 @@ export default function ItTicketsMonitorTable({
   onEdit,
   deletingId = null,
   currentUser,
+  onRaiseTicket,
 }) {
   // Each of these is an Excel-style checkbox selection: an empty Set means
   // "no filter, show every value" — Status starts with just "open" checked
@@ -792,7 +793,21 @@ export default function ItTicketsMonitorTable({
               ) : null}
             </div>
 
-            <div className="flex flex-wrap gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {onRaiseTicket ? (
+                // Same pill-button treatment the SLT boards use for their
+                // "+ Add X" buttons (see e.g. PrimaryButton in
+                // SltDecisionBoard.jsx) — the "Raise a ticket" form used to
+                // sit permanently expanded under the table; it's unchanged,
+                // just tucked behind this button now (see ItTicketsPage.jsx).
+                <button
+                  type="button"
+                  onClick={onRaiseTicket}
+                  className="inline-flex items-center gap-1.5 rounded-full bg-[#0B3EAF] px-4 py-1.5 text-sm font-semibold text-white shadow-sm transition hover:bg-[#0a3399] disabled:opacity-50"
+                >
+                  + Raise a Ticket
+                </button>
+              ) : null}
               <StatPill label="Total" value={counts.all} accent="bg-white/15 ring-1 ring-white/20" />
               <StatPill label="Open" value={counts.open} accent="bg-[#A7D344] text-[#0a0a0a]" />
               <StatPill label="In progress" value={counts.in_progress} accent="bg-amber-300 text-amber-950" />
