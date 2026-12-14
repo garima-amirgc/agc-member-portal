@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import api from "../../services/api";
+import api, { postNpdAttachment } from "../../services/api";
 import { friendlyErrorMessage } from "../../services/friendlyError";
 import { useAuth } from "../../context/AuthContext";
 import {
@@ -57,6 +57,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
   const [submitting, setSubmitting] = useState(false);
   const [decidingBusy, setDecidingBusy] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
+  const [uploadingTaskId, setUploadingTaskId] = useState(null);
 
   const load = async () => {
     setLoading(true);
@@ -149,6 +150,47 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
       setError(friendlyErrorMessage(err, "Could not delete that task."));
     } finally {
       setSavingTaskId(null);
+    }
+  };
+
+  // Per-task document uploads (2026-12-14) — mirrors DocumentsTab's upload
+  // flow on the request detail page (same postNpdAttachment helper, same
+  // two-step upload-then-record-metadata call), just scoped to one Gate 2
+  // task instead of the whole request. Works the same whether the task is
+  // a seeded template task or one added by hand.
+  const uploadTaskAttachment = async (taskId, file) => {
+    if (!file) return;
+    setUploadingTaskId(taskId);
+    setError("");
+    try {
+      const formData = new FormData();
+      formData.append("file", file);
+      const uploadData = await postNpdAttachment(formData);
+      const { data: gate2 } = await api.post(`/npd/requests/${requestId}/gate2/tasks/${taskId}/attachments`, {
+        file_name: uploadData.filename,
+        original_name: uploadData.original_name || file.name,
+        file_url: uploadData.file_url,
+        file_type: file.type || null,
+      });
+      setData(gate2);
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not upload that file."));
+    } finally {
+      setUploadingTaskId(null);
+    }
+  };
+
+  const removeTaskAttachment = async (taskId, attachmentId) => {
+    if (!window.confirm("Remove this file?")) return;
+    setUploadingTaskId(taskId);
+    setError("");
+    try {
+      const { data: gate2 } = await api.delete(`/npd/requests/${requestId}/gate2/tasks/${taskId}/attachments/${attachmentId}`);
+      setData(gate2);
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not remove that file."));
+    } finally {
+      setUploadingTaskId(null);
     }
   };
 
@@ -541,6 +583,59 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                             onBlur={(e) => saveTask(task.id, { notes: e.target.value })}
                           />
                         </label>
+
+                        <div className="mt-3 border-t border-slate-100 pt-2.5 dark:border-white/10">
+                          <div className="mb-1.5 flex items-center justify-between gap-2">
+                            <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Documents</span>
+                            <label className="shrink-0 cursor-pointer text-xs font-semibold text-[#0B3EAF] hover:underline dark:text-[#A7D344]">
+                              {uploadingTaskId === task.id ? "Uploading…" : "+ Upload document"}
+                              <input
+                                type="file"
+                                className="hidden"
+                                accept=".pdf,.doc,.docx,.ppt,.pptx,.xls,.xlsx,.csv,.txt,.jpg,.jpeg,.png,.gif,.webp"
+                                disabled={uploadingTaskId === task.id}
+                                onChange={(e) => {
+                                  const file = e.target.files?.[0];
+                                  e.target.value = "";
+                                  if (file) uploadTaskAttachment(task.id, file);
+                                }}
+                              />
+                            </label>
+                          </div>
+                          {(task.attachments || []).length === 0 ? (
+                            <p className="text-xs italic text-slate-400">No documents uploaded yet.</p>
+                          ) : (
+                            <ul className="space-y-1">
+                              {task.attachments.map((a) => (
+                                <li
+                                  key={a.id}
+                                  className="flex items-center justify-between gap-2 rounded border border-slate-200 px-2 py-1 text-xs dark:border-slate-800"
+                                >
+                                  <a
+                                    href={a.file_url}
+                                    target="_blank"
+                                    rel="noreferrer"
+                                    className="min-w-0 flex-1 truncate font-medium text-[#0B3EAF] hover:underline dark:text-[#A7D344]"
+                                    title={a.original_file_name}
+                                  >
+                                    {a.original_file_name}
+                                  </a>
+                                  <span className="shrink-0 text-slate-400">{a.uploaded_by_name}</span>
+                                  {isAdmin || Number(a.uploaded_by) === Number(user?.id) ? (
+                                    <button
+                                      type="button"
+                                      onClick={() => removeTaskAttachment(task.id, a.id)}
+                                      disabled={uploadingTaskId === task.id}
+                                      className="shrink-0 font-semibold text-red-600 hover:underline disabled:opacity-50 dark:text-red-400"
+                                    >
+                                      Remove
+                                    </button>
+                                  ) : null}
+                                </li>
+                              ))}
+                            </ul>
+                          )}
+                        </div>
 
                         {savingTaskId === task.id ? <p className="mt-1 text-xs text-slate-400">Saving…</p> : null}
                       </div>

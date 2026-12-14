@@ -127,6 +127,60 @@ router.post("/requests/:id/decision", async (req, res) => {
   }
 });
 
+// ─── Project Manager review ─────────────────────────────────────────────────
+// A new stage in front of the SLT review above (2026-12-14) — see the design
+// comment above submitForPmReview/recordPmDecision in npdWorkflow.service.js.
+
+// Anyone with module access can see who's on the Project Manager roster, to
+// pick from when submitting a request (managing the roster itself is the
+// admin-gated /admin/pm-users below).
+router.get("/pm-users", async (_req, res) => {
+  try {
+    res.json(await npd.listPmUsers());
+  } catch (e) {
+    handleError(res, e, "Could not load Project Manager list.");
+  }
+});
+
+router.get("/my-pending-pm-decisions", async (req, res) => {
+  try {
+    res.json(await npd.listMyPendingPmDecisions(req.user));
+  } catch (e) {
+    handleError(res, e, "Could not load pending Project Manager decisions.");
+  }
+});
+
+router.post("/requests/:id/submit-for-pm-review", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) return res.status(400).json({ message: "Invalid id." });
+    const request = await npd.submitForPmReview({
+      requestId: id,
+      user: req.user,
+      pmUserIds: req.body?.pm_user_ids,
+    });
+    res.json(request);
+  } catch (e) {
+    handleError(res, e, "Could not submit for Project Manager review.");
+  }
+});
+
+router.post("/requests/:id/pm-decision", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    if (!Number.isInteger(id) || id < 1) return res.status(400).json({ message: "Invalid id." });
+    const request = await npd.recordPmDecision({
+      requestId: id,
+      user: req.user,
+      decision: req.body?.decision,
+      approverUserIds: req.body?.approver_user_ids,
+    });
+    res.json(request);
+  } catch (e) {
+    handleError(res, e, "Could not record that decision.");
+  }
+});
+
 // ─── Comments / attachments ─────────────────────────────────────────────────
 
 router.post("/requests/:id/comments", async (req, res) => {
@@ -230,6 +284,52 @@ router.delete("/requests/:id/gate2/tasks/:taskId", async (req, res) => {
     res.json(result);
   } catch (e) {
     handleError(res, e, "Could not delete that task.");
+  }
+});
+
+// Per-task document uploads (2026-12-14) — works the same for a seeded
+// template task or a manually-added custom task, since both are just plain
+// rows in npd_gate2_tasks. Not admin-gated to add (any NPD-access user can
+// attach a file); removing one is restricted to its uploader or a Gate 2
+// Admin — see addTaskAttachment/deleteTaskAttachment in npdGate2.service.js.
+router.post("/requests/:id/gate2/tasks/:taskId/attachments", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const taskId = Number(req.params.taskId);
+    if (!Number.isInteger(id) || id < 1 || !Number.isInteger(taskId) || taskId < 1) return res.status(400).json({ message: "Invalid id." });
+    const { file_name, original_name, file_url, file_type } = req.body || {};
+    if (!file_name || !file_url) return res.status(400).json({ message: "file_name and file_url are required." });
+    const result = await gate2.addTaskAttachment({
+      requestId: id,
+      taskId,
+      user: req.user,
+      fileName: file_name,
+      originalFileName: original_name || file_name,
+      fileUrl: file_url,
+      fileType: file_type || null,
+    });
+    res.status(201).json(result);
+  } catch (e) {
+    handleError(res, e, "Could not save attachment.");
+  }
+});
+
+router.delete("/requests/:id/gate2/tasks/:taskId/attachments/:attachmentId", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const taskId = Number(req.params.taskId);
+    const attachmentId = Number(req.params.attachmentId);
+    if (
+      !Number.isInteger(id) || id < 1 ||
+      !Number.isInteger(taskId) || taskId < 1 ||
+      !Number.isInteger(attachmentId) || attachmentId < 1
+    ) {
+      return res.status(400).json({ message: "Invalid id." });
+    }
+    const result = await gate2.deleteTaskAttachment({ requestId: id, taskId, attachmentId, user: req.user });
+    res.json(result);
+  } catch (e) {
+    handleError(res, e, "Could not delete that attachment.");
   }
 });
 
@@ -511,6 +611,30 @@ router.delete("/admin/slt-users/:userId", requireAdminGrant(ADMIN_GRANT_KEYS.NPD
     res.json(await npd.removeSltUser(req.params.userId));
   } catch (e) {
     handleError(res, e, "Could not remove SLT member.");
+  }
+});
+
+router.get("/admin/pm-users", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (req, res) => {
+  try {
+    res.json(await npd.listPmUsers());
+  } catch (e) {
+    handleError(res, e, "Could not load Project Manager list.");
+  }
+});
+
+router.post("/admin/pm-users", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (req, res) => {
+  try {
+    res.json(await npd.addPmUser(req.body?.user_id));
+  } catch (e) {
+    handleError(res, e, "Could not add Project Manager.");
+  }
+});
+
+router.delete("/admin/pm-users/:userId", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (req, res) => {
+  try {
+    res.json(await npd.removePmUser(req.params.userId));
+  } catch (e) {
+    handleError(res, e, "Could not remove Project Manager.");
   }
 });
 

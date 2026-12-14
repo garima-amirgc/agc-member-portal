@@ -1966,6 +1966,62 @@ async function initDb() {
     console.log("[sqlite] npd_request_approvers: OK");
   } catch (e) { console.error("[sqlite] npd_request_approvers table:", e.message); }
 
+  // Project Manager review (2026-12-14) — a new review round that sits
+  // BEFORE the SLT round above, added by explicit request: "before sending
+  // this request i want to send the Gate 1 details to the Project manager
+  // so if any field is missing he or she can fill or update that and then
+  // once they approve it then only it should send to SLT". Mirrors the SLT
+  // round's shape exactly (its own admin-managed roster + its own
+  // per-request approver/decision table), with one difference: on the SLT
+  // round the requester picks the SLT approver(s) themselves; here, the
+  // Project Manager who approves is the one who picks which SLT member(s)
+  // it then goes to (see recordPmDecision/sendToSlt in
+  // npdWorkflow.service.js). Same any-ONE-of-many semantics as SLT — first
+  // PM response wins, not a unanimous vote. All additive/nullable, so this
+  // is a fully optional stage: a request nobody ever sent to a Project
+  // Manager behaves exactly as before and can still go straight to SLT.
+  try {
+    rawDb.exec(
+      "ALTER TABLE npd_requests ADD COLUMN pm_review_status TEXT CHECK(pm_review_status IS NULL OR pm_review_status IN ('pending_review','approved','rejected','hold'))"
+    );
+  } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN pm_submitted_for_review_at TEXT"); } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN pm_submitted_by INTEGER REFERENCES users(id) ON DELETE SET NULL"); } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN pm_decision_by INTEGER REFERENCES users(id) ON DELETE SET NULL"); } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN pm_decision_at TEXT"); } catch {}
+  try { rawDb.exec("ALTER TABLE npd_requests ADD COLUMN pm_decision TEXT"); } catch {}
+
+  // Roster of people who can be picked as a Project Manager when a request
+  // is submitted for PM review. Same admin-managed "allowlist" shape as
+  // npd_slt_users above — being on this list doesn't grant module access by
+  // itself, it just makes someone selectable.
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_pm_users (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    console.log("[sqlite] npd_pm_users: OK");
+  } catch (e) { console.error("[sqlite] npd_pm_users table:", e.message); }
+
+  // Who a specific request was actually sent to for Project Manager review
+  // (a subset of npd_pm_users, chosen per-request by whoever submitted it).
+  // Identical shape to npd_request_approvers above.
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_request_pm_approvers (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_id INTEGER NOT NULL REFERENCES npd_requests(id) ON DELETE CASCADE,
+        user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+        assigned_at TEXT DEFAULT CURRENT_TIMESTAMP,
+        decided_at TEXT,
+        UNIQUE(request_id, user_id)
+      )`
+    );
+    console.log("[sqlite] npd_request_pm_approvers: OK");
+  } catch (e) { console.error("[sqlite] npd_request_pm_approvers table:", e.message); }
+
   // Gate 1 scoring rules (2026-11-15) — see the matching migration (same
   // name, same rationale) in config/database/postgres.js for the full
   // explanation of why this table is append-only and why NULL on
@@ -2085,6 +2141,24 @@ async function initDb() {
   // (same name, same rationale) in config/database/postgres.js.
   try {
     rawDb.exec("ALTER TABLE npd_gate2_tasks ADD COLUMN assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL");
+  } catch {}
+
+  // Gate 2 per-task document uploads (2026-12-14) — "in the Gate 2 under
+  // each task can you give an option to upload document in each task
+  // whether it's an existing task or custom task and allow to upload in
+  // all the formats like csv, excel, word, ppt, png etc". Reuses the
+  // existing npd_attachments table (the same one Gate 1's request-level
+  // attachments already use) via a nullable gate2_task_id foreign key: a
+  // row with it set is a Gate 2 task attachment, NULL is an ordinary Gate 1
+  // request-level attachment (unchanged — still handled entirely by
+  // addAttachment in npdWorkflow.service.js). Same upload endpoint/storage
+  // path either way. Works identically for a seeded template task and a
+  // manually-added custom task since both are just plain rows in
+  // npd_gate2_tasks with no structural difference between them. See the
+  // matching migration (same name, same rationale) in
+  // config/database/postgres.js.
+  try {
+    rawDb.exec("ALTER TABLE npd_attachments ADD COLUMN gate2_task_id INTEGER REFERENCES npd_gate2_tasks(id) ON DELETE CASCADE");
   } catch {}
 
   // One-time cleanup (2026-11-24). See the matching migration (same name,
@@ -2295,6 +2369,7 @@ async function initDb() {
       CREATE INDEX IF NOT EXISTS idx_npd_requests_created_by ON npd_requests (created_by);
       CREATE INDEX IF NOT EXISTS idx_npd_requests_review_status ON npd_requests (review_status);
       CREATE INDEX IF NOT EXISTS idx_npd_attachments_request ON npd_attachments (request_id);
+      CREATE INDEX IF NOT EXISTS idx_npd_attachments_gate2_task ON npd_attachments (gate2_task_id);
       CREATE INDEX IF NOT EXISTS idx_npd_comments_request ON npd_comments (request_id);
       CREATE INDEX IF NOT EXISTS idx_npd_activity_log_request ON npd_activity_log (request_id);
       CREATE INDEX IF NOT EXISTS idx_npd_request_approvers_request ON npd_request_approvers (request_id);

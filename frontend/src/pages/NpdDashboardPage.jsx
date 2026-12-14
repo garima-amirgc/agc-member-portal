@@ -10,6 +10,18 @@ import { ADMIN_GRANT_KEYS } from "../constants/adminGrants";
 import NpdRequestBoardTable from "../components/npd/NpdRequestBoardTable";
 import { NpdStatTile } from "../components/npd/npdUi";
 
+// Every Gate 1 field is optional now, Product/Customer included — this
+// builds the "Product — Customer" label used below so a request with one or
+// both left blank never shows a bare "—" with nothing around it.
+function npdIdentityLabel(productName, customerName) {
+  const p = (productName || "").trim();
+  const c = (customerName || "").trim();
+  if (!p && !c) return "Untitled request";
+  if (!p) return c;
+  if (!c) return p;
+  return `${p} — ${c}`;
+}
+
 // Mirrors the KPI tiles on the source workbook's "Management Dashboard"
 // sheet (Active Projects, Priority 1 count, Total Annual GP$) — computed
 // client-side from the same /npd/requests list the board table already
@@ -60,7 +72,7 @@ function PendingDecisionsPanel({ pending, title }) {
             >
               <span>
                 <span className="font-semibold text-[#0B3EAF] dark:text-[#A7D344]">{r.request_number}</span>{" "}
-                {r.product_name} — {r.customer_name}
+                {npdIdentityLabel(r.product_name, r.customer_name)}
               </span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
                 Sent by {r.created_by_name || "—"} · Score {r.weighted_score ?? "—"}
@@ -98,7 +110,7 @@ function ReadyTasksPanel({ tasks }) {
                 {t.title}
               </span>
               <span className="text-xs text-slate-500 dark:text-slate-400">
-                {t.request_number} · {t.product_name} — {t.customer_name}
+                {t.request_number} · {npdIdentityLabel(t.product_name, t.customer_name)}
               </span>
             </Link>
           </li>
@@ -113,6 +125,7 @@ export default function NpdDashboardPage() {
   const isAdmin = hasAdminGrant(user, ADMIN_GRANT_KEYS.NPD);
 
   const [requests, setRequests] = useState([]);
+  const [pendingPm, setPendingPm] = useState([]);
   const [pending, setPending] = useState([]);
   const [pendingGate2, setPendingGate2] = useState([]);
   const [readyTasks, setReadyTasks] = useState([]);
@@ -129,6 +142,15 @@ export default function NpdDashboardPage() {
       setRequests([]);
     } finally {
       setLoading(false);
+    }
+  };
+
+  const loadPendingPm = async () => {
+    try {
+      const { data } = await api.get("/npd/my-pending-pm-decisions");
+      setPendingPm(Array.isArray(data) ? data : []);
+    } catch {
+      setPendingPm([]);
     }
   };
 
@@ -161,6 +183,7 @@ export default function NpdDashboardPage() {
 
   useEffect(() => {
     void load();
+    void loadPendingPm();
     void loadPending();
     void loadPendingGate2();
     void loadReadyTasks();
@@ -169,6 +192,7 @@ export default function NpdDashboardPage() {
   useEffect(() => {
     const onRefresh = () => {
       void load();
+      void loadPendingPm();
       void loadPending();
       void loadPendingGate2();
       void loadReadyTasks();
@@ -223,6 +247,8 @@ export default function NpdDashboardPage() {
           {error}
         </div>
       ) : null}
+
+      <PendingDecisionsPanel pending={pendingPm} title="Needs my Project Manager decision" />
 
       <PendingDecisionsPanel pending={pending} title="Needs my decision" />
 

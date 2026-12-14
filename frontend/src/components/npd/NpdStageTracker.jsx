@@ -5,6 +5,14 @@
 // smaller tab row below it, since they're metadata about the request rather
 // than a stage in the launch itself.
 function gate1State(request) {
+  // Project Manager review (2026-12-14) is the stage BEFORE SLT review, so
+  // its pending/attention states take priority here — a request can't be
+  // in SLT's pending_review while a PM round is still live (see
+  // npdWorkflow.service.js's submitForReview guard), but a PM Reject/Hold
+  // can coexist with an earlier, already-settled review_status, so those
+  // checks still need to come first.
+  if (request.pm_review_status === "pending_review") return "active";
+  if (request.pm_review_status === "rejected" || request.pm_review_status === "hold") return "attention";
   if (request.review_status === "approved") return "complete";
   if (request.review_status === "pending_review") return "active";
   if (request.review_status === "rejected" || request.review_status === "hold") return "attention";
@@ -24,8 +32,11 @@ function gate3State(request) {
 }
 
 function gate1Sub(request) {
+  if (request.pm_review_status === "pending_review") return "Pending Project Manager review";
+  if (request.pm_review_status === "rejected") return "Rejected by Project Manager";
+  if (request.pm_review_status === "hold") return "On hold (Project Manager)";
   if (request.weighted_score == null) return "Not yet scored";
-  const label = { approved: "Approved", pending_review: "Pending review", rejected: "Rejected", hold: "On hold" }[request.review_status];
+  const label = { approved: "Approved", pending_review: "Pending SLT review", rejected: "Rejected", hold: "On hold" }[request.review_status];
   return label ? `${request.priority_tier} · ${label}` : request.priority_tier;
 }
 function gate2Sub(request) {
@@ -65,7 +76,11 @@ export function npdProjectStage(request) {
     const attention = ["rework", "hold", "rejected"].includes(request.gate2_status || "");
     return { key: "gate2", label: "Gate 2", sub: gate2Sub(request), accent: attention ? "amber" : "sky" };
   }
-  const attention = request.review_status === "rejected" || request.review_status === "hold";
+  const attention =
+    request.review_status === "rejected" ||
+    request.review_status === "hold" ||
+    request.pm_review_status === "rejected" ||
+    request.pm_review_status === "hold";
   return { key: "gate1", label: "Gate 1", sub: gate1Sub(request), accent: attention ? "amber" : "slate" };
 }
 

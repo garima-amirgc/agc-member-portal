@@ -120,6 +120,31 @@ async function removeSltUser(userId) {
   return listSltUsers();
 }
 
+// ─── Project Manager roster (who CAN be picked for PM review) ──────────────
+// Same shape/pattern as the SLT roster above — admin-managed, being on this
+// list just makes someone selectable as a Project Manager when a request is
+// sent for PM review (see "Project Manager review" section further below).
+
+async function listPmUsers() {
+  return db
+    .prepare(
+      "SELECT p.user_id, u.name, u.email FROM npd_pm_users p JOIN users u ON u.id = p.user_id ORDER BY u.name ASC"
+    )
+    .all();
+}
+
+async function addPmUser(userId) {
+  const n = Number(userId);
+  if (!Number.isInteger(n) || n < 1) throw httpError(400, "Invalid user.");
+  await db.prepare("INSERT OR IGNORE INTO npd_pm_users (user_id) VALUES (?)").run(n);
+  return listPmUsers();
+}
+
+async function removePmUser(userId) {
+  await db.prepare("DELETE FROM npd_pm_users WHERE user_id = ?").run(Number(userId));
+  return listPmUsers();
+}
+
 // ─── Gate 1 Admins (2026-11-27) ─────────────────────────────────────────────
 // "For each gate I should be able to select the admin" — a Gate 1 Admin can
 // edit or submit-for-review ANY request, not just their own. A non-admin
@@ -137,7 +162,17 @@ async function isGate1Admin(user) {
 
 async function canEditRequest(user, request) {
   if (await isGate1Admin(user)) return true;
-  return !!request && Number(request.created_by) === Number(user?.id);
+  if (!request || !user?.id) return false;
+  if (Number(request.created_by) === Number(user.id)) return true;
+  // A Project Manager this request is currently waiting on (an assigned,
+  // not-yet-decided PM review) can also edit the scorecard — that's the
+  // whole point of the PM stage: "if any field is missing he or she can
+  // fill or update that". This only lasts while their review is pending;
+  // once they (or someone else selected) decide, this no longer applies.
+  const pmAssignment = await db
+    .prepare("SELECT 1 FROM npd_request_pm_approvers WHERE request_id = ? AND user_id = ? AND decided_at IS NULL")
+    .get(request.id, user.id);
+  return !!pmAssignment;
 }
 
 async function listGate1Admins() {
@@ -172,15 +207,16 @@ const DECISION_LABELS = {
   hold: "Hold — Need More Details",
 };
 
-async function submitForReview({ requestId, user, approverUserIds }) {
-  const request = await db.prepare("SELECT * FROM npd_requests WHERE id = ? AND deleted_at IS NULL").get(requestId);
-  if (!request) throw httpError(404, "Request not found.");
-  if (!(await canEditRequest(user, request))) {
-    throw httpError(403, "Only a Gate 1 Admin or this request's creator can submit it for review.");
-  }
-  if (request.weighted_score === null || request.weighted_score === undefined) {
-    throw httpError(400, "Fill in all 8 scorecard metrics before submitting for SLT review.");
-  }
+// Shared by submitForReview (direct submit) and recordPmDecision's "approve"
+// branch (the Project Manager picking who at SLT this goes to). Does the
+// actual SLT-assignment work — validate the picked ids against the roster,
+// replace the live pending-approver set, flip review_status to
+// pending_review, log it, and fire the review-requested emails. Callers are
+// responsible for their own permission check beforehand (submitForReview
+// requires canEditRequest; recordPmDecision requires being the assigned,
+// deciding Project Manager) since those two callers have different rules
+// about who's allowed to trigger this.
+async function sendToSlt({ requestId, request, user, approverUserIds }) {
   const ids = Array.from(
     new Set((Array.isArray(approverUserIds) ? approverUserIds : []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
   );
@@ -241,7 +277,194 @@ async function submitForReview({ requestId, user, approverUserIds }) {
       });
   }
 
+  return chosenApprovers;
+}
+
+async function submitForReview({ requestId, user, approverUserIds }) {
+  const request = await db.prepare("SELECT * FROM npd_requests WHERE id = ? AND deleted_at IS NULL").get(requestId);
+  if (!request) throw httpError(404, "Request not found.");
+  if (!(await canEditRequest(user, request))) {
+    throw httpError(403, "Only a Gate 1 Admin or this request's creator can submit it for review.");
+  }
+  if (request.weighted_score === null || request.weighted_score === undefined) {
+    throw httpError(400, "Fill in all 8 scorecard metrics before submitting for SLT review.");
+  }
+  // A request currently waiting on (or sent back by) a Project Manager has
+  // to clear that stage first — it can't be sent to SLT out from under
+  // them. Once pm_review_status is 'approved' (or the PM stage was never
+  // used at all — pm_review_status is still NULL), this is open again, so
+  // e.g. resubmitting after an SLT Hold still works exactly as before.
+  // Full admins can always override, same bypass convention as elsewhere.
+  if (request.pm_review_status && request.pm_review_status !== "approved" && !canOverride(user)) {
+    throw httpError(409, "This request is waiting on Project Manager review — it can't be sent to SLT until a Project Manager approves it.");
+  }
+  await sendToSlt({ requestId, request, user, approverUserIds });
   return getRequestDetail(requestId, user);
+}
+
+// ─── Project Manager review (submit / decide) ──────────────────────────────
+// Added 2026-12-14, by explicit request, as a new stage in FRONT of the SLT
+// review above: the requester picks one or more Project Managers and sends
+// the request to them first; ANY ONE of them approving, rejecting, or
+// putting it on hold settles it (same first-response-wins rule as SLT).
+// Rejecting or holding just sends it back to the requester to fix up and
+// resend — same shape as an SLT Hold/Reject. Approving is different from
+// SLT's decision in one way: the Project Manager who approves is also the
+// one who picks which SLT member(s) it then goes to (see sendToSlt above),
+// per explicit design — the requester only ever picks the Project
+// Manager(s), not the SLT approver(s).
+
+async function submitForPmReview({ requestId, user, pmUserIds }) {
+  const request = await db.prepare("SELECT * FROM npd_requests WHERE id = ? AND deleted_at IS NULL").get(requestId);
+  if (!request) throw httpError(404, "Request not found.");
+  if (!(await canEditRequest(user, request))) {
+    throw httpError(403, "Only a Gate 1 Admin or this request's creator can submit it for Project Manager review.");
+  }
+  const ids = Array.from(
+    new Set((Array.isArray(pmUserIds) ? pmUserIds : []).map((id) => Number(id)).filter((id) => Number.isInteger(id) && id > 0))
+  );
+  if (ids.length === 0) throw httpError(400, "Pick at least one Project Manager to send this to.");
+
+  const roster = await listPmUsers();
+  const rosterIds = new Set(roster.map((r) => Number(r.user_id)));
+  const invalid = ids.filter((id) => !rosterIds.has(id));
+  if (invalid.length > 0) throw httpError(400, "One or more selected people are not on the Project Manager list.");
+
+  const now = new Date().toISOString();
+
+  // Same resubmit rule as SLT's: replaces the previous pending PM list and
+  // clears any prior PM decision so there's exactly one live set at a time.
+  await db.prepare("DELETE FROM npd_request_pm_approvers WHERE request_id = ? AND decided_at IS NULL").run(requestId);
+  for (const pmId of ids) {
+    await db
+      .prepare("INSERT OR IGNORE INTO npd_request_pm_approvers (request_id, user_id, assigned_at) VALUES (?, ?, ?)")
+      .run(requestId, pmId, now);
+  }
+
+  await db
+    .prepare(
+      `UPDATE npd_requests SET pm_review_status = 'pending_review', pm_submitted_for_review_at = ?, pm_submitted_by = ?,
+         pm_decision_by = NULL, pm_decision_at = NULL, pm_decision = NULL, updated_at = ?
+       WHERE id = ?`
+    )
+    .run(now, user.id, now, requestId);
+
+  const chosenPms = roster.filter((r) => ids.includes(Number(r.user_id)));
+  const names = chosenPms.map((r) => r.name);
+  await logActivity({
+    requestId,
+    user,
+    action: "submitted_for_pm_review",
+    description: `${user.name} sent ${request.request_number} to the Project Manager(s) for review (sent to ${names.join(", ") || "selected Project Managers"}).`,
+  });
+
+  for (const pm of chosenPms) {
+    void email
+      .sendPmReviewRequestedEmail({
+        to: pm.email,
+        recipientName: pm.name,
+        requesterName: user?.name,
+        requestNumber: request.request_number,
+        customerName: request.customer_name,
+        productName: request.product_name,
+        weightedScore: request.weighted_score,
+        priorityTier: request.priority_tier,
+        requestId,
+      })
+      .catch((err) => {
+        console.error(`[npd] PM review-requested email to ${pm.email} failed:`, err?.message || err);
+      });
+  }
+
+  return getRequestDetail(requestId, user);
+}
+
+async function recordPmDecision({ requestId, user, decision, approverUserIds }) {
+  const key = String(decision || "").trim().toLowerCase();
+  if (!DECISION_LABELS[key]) throw httpError(400, "Decision must be approved, rejected, or hold.");
+
+  const request = await db.prepare("SELECT * FROM npd_requests WHERE id = ? AND deleted_at IS NULL").get(requestId);
+  if (!request) throw httpError(404, "Request not found.");
+  if (request.pm_review_status !== "pending_review") {
+    throw httpError(409, "This request isn't currently waiting on a Project Manager decision.");
+  }
+
+  const myAssignment = await db
+    .prepare("SELECT * FROM npd_request_pm_approvers WHERE request_id = ? AND user_id = ? AND decided_at IS NULL")
+    .get(requestId, user.id);
+  if (!myAssignment && !canOverride(user)) {
+    throw httpError(403, "This request wasn't sent to you for Project Manager review.");
+  }
+
+  // Approving is what actually releases this to SLT, so the scorecard has
+  // to be complete at that point — same gate submitForReview itself checks.
+  // Reject/Hold don't need this (sending an incomplete scorecard TO a
+  // Project Manager so they can fill in what's missing is the whole point).
+  if (key === "approved" && (request.weighted_score === null || request.weighted_score === undefined)) {
+    throw httpError(400, "Fill in all 8 scorecard metrics before sending this to SLT review.");
+  }
+
+  const now = new Date().toISOString();
+  if (myAssignment) {
+    await db.prepare("UPDATE npd_request_pm_approvers SET decided_at = ? WHERE id = ?").run(now, myAssignment.id);
+  }
+
+  await db
+    .prepare(
+      `UPDATE npd_requests SET pm_review_status = ?, pm_decision = ?, pm_decision_by = ?, pm_decision_at = ?, updated_at = ?
+       WHERE id = ?`
+    )
+    .run(key, DECISION_LABELS[key], user.id, now, now, requestId);
+
+  await logActivity({
+    requestId,
+    user,
+    action: "pm_decision",
+    description: `${user.name} recorded the Project Manager decision for ${request.request_number}: ${DECISION_LABELS[key]}.`,
+  });
+
+  if (key === "approved") {
+    // The Project Manager's approval is also where the SLT approver(s) get
+    // picked — see the design note above sendToSlt.
+    await sendToSlt({ requestId, request, user, approverUserIds });
+  } else {
+    // Let the requester know the PM sent it back — fire-and-forget, same
+    // pattern as the SLT decision email.
+    const requester = request.created_by ? await db.prepare("SELECT name, email FROM users WHERE id = ?").get(request.created_by) : null;
+    if (requester?.email) {
+      void email
+        .sendPmDecisionEmail({
+          to: requester.email,
+          recipientName: requester.name,
+          decidedByName: user?.name,
+          requestNumber: request.request_number,
+          customerName: request.customer_name,
+          productName: request.product_name,
+          decisionLabel: DECISION_LABELS[key],
+          requestId,
+        })
+        .catch((err) => {
+          console.error(`[npd] PM decision email to ${requester.email} failed:`, err?.message || err);
+        });
+    }
+  }
+
+  return getRequestDetail(requestId, user);
+}
+
+async function listMyPendingPmDecisions(user) {
+  if (!user?.id) return [];
+  return db
+    .prepare(
+      `SELECT r.*, u.name AS created_by_name
+       FROM npd_requests r
+       JOIN npd_request_pm_approvers a ON a.request_id = r.id
+       LEFT JOIN users u ON u.id = r.created_by
+       WHERE r.deleted_at IS NULL AND r.pm_review_status = 'pending_review'
+         AND a.user_id = ? AND a.decided_at IS NULL
+       ORDER BY r.pm_submitted_for_review_at ASC`
+    )
+    .all(user.id);
 }
 
 async function recordDecision({ requestId, user, decision }) {
@@ -606,10 +829,25 @@ function buildIdentityFields(source) {
   };
 }
 
+// Same "Untitled request" fallback as the frontend's npdIdentityLabel
+// (NpdDashboardPage.jsx) — Customer/Product are optional now, so the
+// activity-log line below should never read "... for  — ." when both are
+// left blank.
+function npdIdentityLabel(customerName, productName) {
+  const c = (customerName || "").trim();
+  const p = (productName || "").trim();
+  if (!c && !p) return "Untitled request";
+  if (!c) return p;
+  if (!p) return c;
+  return `${c} — ${p}`;
+}
+
 async function createRequest({ user, body }) {
+  // Every Gate 1 field, identity fields (Customer/Product) included, is
+  // optional — buildIdentityFields already defaults a missing one to "" (the
+  // columns are NOT NULL, but an empty string satisfies that), so there's no
+  // required-field check here on purpose.
   const identity = buildIdentityFields(body);
-  if (!identity.customer_name) throw httpError(400, "Customer name is required.");
-  if (!identity.product_name) throw httpError(400, "Product name is required.");
 
   // A brand new request always scores against whatever the CURRENT scoring
   // rules are, and locks its scoring_config_version_id to that version so a
@@ -672,7 +910,7 @@ async function createRequest({ user, body }) {
     requestId,
     user,
     action: "request_created",
-    description: `${user.name} created ${requestNumber} for ${identity.customer_name} — ${identity.product_name}.`,
+    description: `${user.name} created ${requestNumber} for ${npdIdentityLabel(identity.customer_name, identity.product_name)}.`,
   });
 
   return getRequestDetail(requestId, user);
@@ -685,9 +923,9 @@ async function updateRequest({ requestId, user, body }) {
     throw httpError(403, "Only a Gate 1 Admin or this request's creator can edit it.");
   }
 
+  // Same "every field is optional" rule as createRequest above — no
+  // required-field check on identity.customer_name/product_name here.
   const identity = buildIdentityFields(body);
-  if (!identity.customer_name) throw httpError(400, "Customer name is required.");
-  if (!identity.product_name) throw httpError(400, "Product name is required.");
 
   // Re-score using THIS REQUEST'S OWN locked scoring rules — never the
   // current/latest ones. That's what guarantees editing an old request's
@@ -774,10 +1012,17 @@ async function getRequestDetail(requestId, user) {
        WHERE a.request_id = ? ORDER BY a.assigned_at ASC`
     )
     .all(requestId);
+  const pmApprovers = await db
+    .prepare(
+      `SELECT a.user_id, u.name, u.email, a.assigned_at, a.decided_at
+       FROM npd_request_pm_approvers a JOIN users u ON u.id = a.user_id
+       WHERE a.request_id = ? ORDER BY a.assigned_at ASC`
+    )
+    .all(requestId);
 
   const canEdit = user ? await canEditRequest(user, request) : undefined;
 
-  return { ...request, attachments, comments, activity, approvers, can_edit: canEdit };
+  return { ...request, attachments, comments, activity, approvers, pm_approvers: pmApprovers, can_edit: canEdit };
 }
 
 async function listRequests() {
@@ -857,9 +1102,15 @@ module.exports = {
   listSltUsers,
   addSltUser,
   removeSltUser,
+  listPmUsers,
+  addPmUser,
+  removePmUser,
   submitForReview,
   recordDecision,
   listMyPendingDecisions,
+  submitForPmReview,
+  recordPmDecision,
+  listMyPendingPmDecisions,
   getActiveScoringConfig,
   getScoringConfigById,
   listScoringConfigHistory,

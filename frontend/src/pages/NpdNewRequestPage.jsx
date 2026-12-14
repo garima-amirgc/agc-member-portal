@@ -9,7 +9,7 @@ import NpdScorecardForm, { NPD_EMPTY_SCORECARD_FORM } from "../components/npd/Np
 export default function NpdNewRequestPage() {
   const navigate = useNavigate();
   const [form, setForm] = useState(NPD_EMPTY_SCORECARD_FORM);
-  const [sltOptions, setSltOptions] = useState([]);
+  const [pmOptions, setPmOptions] = useState([]);
   // The actual active Gate 1 weights/thresholds/priority-cutoffs — a brand
   // new request always scores against whatever's current, so the live
   // preview should too. Left undefined until loaded, previewScorecard just
@@ -20,9 +20,9 @@ export default function NpdNewRequestPage() {
 
   useEffect(() => {
     api
-      .get("/npd/slt-users")
-      .then(({ data }) => setSltOptions(Array.isArray(data) ? data : []))
-      .catch(() => setSltOptions([]));
+      .get("/npd/pm-users")
+      .then(({ data }) => setPmOptions(Array.isArray(data) ? data : []))
+      .catch(() => setPmOptions([]));
     api
       .get("/npd/scoring-config")
       .then(({ data }) => setScoringConfig(data?.config))
@@ -34,31 +34,26 @@ export default function NpdNewRequestPage() {
   const submit = async (e) => {
     e.preventDefault();
     setError("");
-    if (!form.customer_name.trim() || !form.product_name.trim()) {
-      setError("Customer and Product / SKU are required.");
-      return;
-    }
     setSubmitting(true);
     try {
       const { data } = await api.post("/npd/requests", form);
-      // Selecting SLT approver(s) sends it for review right away, as part
-      // of the same "Create request" click — no separate submit step. If
-      // this part fails (e.g. the scorecard turned out incomplete), the
-      // request itself was still created fine — just land on its detail
-      // page, where the SLT Review panel will show it hasn't been sent yet
-      // and editing it lets them pick approvers again once it's complete.
+      // Selecting Project Manager(s) sends it for review right away, as
+      // part of the same "Create request" click — no separate submit step.
+      // If this part fails, the request itself was still created fine —
+      // just land on its detail page, where the Project Manager Review
+      // panel will show it hasn't been sent yet and editing it lets them
+      // pick Project Manager(s) again.
       let sltError = "";
-      if (form.slt_approver_ids.length > 0) {
+      if (form.pm_approver_ids.length > 0) {
         try {
-          await api.post(`/npd/requests/${data.id}/submit-for-review`, {
-            approver_user_ids: form.slt_approver_ids.map(Number),
+          await api.post(`/npd/requests/${data.id}/submit-for-pm-review`, {
+            pm_user_ids: form.pm_approver_ids.map(Number),
           });
         } catch (reviewErr) {
           // Request itself was still created fine — land on its detail page
-          // either way, but carry the specific reason it wasn't sent to SLT
-          // (e.g. an incomplete scorecard) so it's visible there instead of
-          // silently disappearing.
-          sltError = friendlyErrorMessage(reviewErr, "Request created, but could not send it for SLT review.");
+          // either way, but carry the specific reason it wasn't sent for PM
+          // review so it's visible there instead of silently disappearing.
+          sltError = friendlyErrorMessage(reviewErr, "Request created, but could not send it for Project Manager review.");
         }
       }
       window.dispatchEvent(new Event("agc-npd-changed"));
@@ -86,7 +81,7 @@ export default function NpdNewRequestPage() {
           </div>
         ) : null}
 
-        <NpdScorecardForm form={form} onChange={update} submitting={submitting} sltOptions={sltOptions} scoringConfig={scoringConfig} />
+        <NpdScorecardForm form={form} onChange={update} submitting={submitting} pmOptions={pmOptions} scoringConfig={scoringConfig} />
 
         <div className="flex flex-col-reverse gap-2 sm:flex-row">
           <Link to="/npd" className="btn-secondary sm:w-auto">

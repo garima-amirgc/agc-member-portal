@@ -122,6 +122,10 @@ const npdAttachmentUpload = multer({
   limits: { fileSize: (Number(process.env.NPD_UPLOAD_MAX_MB) || 25) * 1024 * 1024 },
   fileFilter: (_, file, cb) => {
     const ext = path.extname(file.originalname).toLowerCase();
+    // .csv added 2026-12-14 for Gate 2 per-task document uploads ("allow to
+    // upload in all the formats like csv, excel, word, ppt, png etc") — this
+    // same endpoint/filter is shared by Gate 1's request-level attachments
+    // and Gate 2's task attachments, so loosening it here covers both.
     const allowed = new Set([
       ".pdf",
       ".doc",
@@ -130,6 +134,7 @@ const npdAttachmentUpload = multer({
       ".pptx",
       ".xls",
       ".xlsx",
+      ".csv",
       ".txt",
       ".jpg",
       ".jpeg",
@@ -665,7 +670,7 @@ router.use((err, req, res, next) => {
   if (err.message === "INVALID_NPD_ATTACHMENT_EXT") {
     return res.status(400).json({
       message:
-        "Allowed: PDF, Word, Excel, PowerPoint, plain text, or images (jpg, png, gif, webp).",
+        "Allowed: PDF, Word, Excel, CSV, PowerPoint, plain text, or images (jpg, png, gif, webp).",
     });
   }
   next(err);

@@ -29,10 +29,12 @@ function vline(isLast) {
 
 const HEADER_COL_BG = {
   id: "bg-slate-200/70 dark:bg-slate-800",
+  status: "bg-indigo-100/50 dark:bg-indigo-950/30",
   requester: "bg-[rgba(11,62,175,0.1)] dark:bg-[rgba(11,62,175,0.28)]",
   product: "bg-[rgba(11,62,175,0.06)] dark:bg-[rgba(11,62,175,0.18)]",
   plant: "bg-amber-100/50 dark:bg-amber-950/30",
   channel: "bg-sky-100/55 dark:bg-sky-950/35",
+  economics: "bg-emerald-100/45 dark:bg-emerald-950/30",
   start: "bg-violet-100/45 dark:bg-violet-950/30",
   end: "bg-slate-200/55 dark:bg-slate-800/80",
   actions: "bg-slate-200/60 dark:bg-slate-800",
@@ -42,10 +44,12 @@ function bodyColBg(col, rowIdx) {
   const alt = rowIdx % 2 === 1;
   const map = {
     id: alt ? "bg-slate-200/45 dark:bg-slate-800/70" : "bg-slate-100/80 dark:bg-slate-800/45",
+    status: alt ? "bg-indigo-50/85 dark:bg-indigo-950/18" : "bg-indigo-50/45 dark:bg-indigo-950/10",
     requester: alt ? "bg-blue-50 dark:bg-blue-950/25" : "bg-blue-50/45 dark:bg-blue-950/15",
     product: alt ? "bg-[#eef3fa] dark:bg-[#1e2433]" : "bg-white dark:bg-[#141414]",
     plant: alt ? "bg-amber-50/85 dark:bg-amber-950/18" : "bg-amber-50/45 dark:bg-amber-950/10",
     channel: alt ? "bg-sky-50/95 dark:bg-sky-950/20" : "bg-sky-50/55 dark:bg-sky-950/10",
+    economics: alt ? "bg-emerald-50/85 dark:bg-emerald-950/18" : "bg-emerald-50/45 dark:bg-emerald-950/10",
     start: alt ? "bg-violet-50/80 dark:bg-violet-950/18" : "bg-violet-50/40 dark:bg-violet-950/10",
     end: alt ? "bg-slate-100 dark:bg-slate-800/55" : "bg-slate-50 dark:bg-slate-800/35",
     actions: alt ? "bg-[#eef3fa] dark:bg-[#1e2433]" : "bg-white dark:bg-[#141414]",
@@ -77,6 +81,36 @@ function formatDate(iso) {
   } catch {
     return "—";
   }
+}
+
+// Plant can now hold more than one pick (comma-joined in the one TEXT
+// column — see NpdPlantField in NpdScorecardForm.jsx), so every place this
+// board displays it needs to split it back out into a list.
+function plantList(value) {
+  return String(value || "")
+    .split(",")
+    .map((s) => s.trim())
+    .filter(Boolean);
+}
+
+// Compact "$1.2M" / "$450K" style — matches ScorecardKpis' fmtMoney on
+// NpdDashboardPage.jsx, reused here for the per-row Economics cell so large
+// Annual Revenue/GP$ figures stay readable in a narrow column.
+function fmtCompactMoney(n) {
+  if (n === null || n === undefined || n === "") return null;
+  const num = Number(n);
+  if (!Number.isFinite(num)) return null;
+  const abs = Math.abs(num);
+  if (abs >= 1_000_000) return `$${(num / 1_000_000).toFixed(1)}M`;
+  if (abs >= 1_000) return `$${(num / 1_000).toFixed(0)}K`;
+  return `$${Math.round(num)}`;
+}
+
+function fmtVolume(n) {
+  if (n === null || n === undefined || n === "") return null;
+  const num = Number(n);
+  if (!Number.isFinite(num)) return null;
+  return `${num.toLocaleString()} kg`;
 }
 
 function StatPill({ label, value, accent }) {
@@ -138,6 +172,52 @@ function StageBadge({ request }) {
     <span className={`${BADGE} ${STAGE_BADGE_COLORS[stage.accent] || STAGE_BADGE_COLORS.slate}`} title={stage.sub}>
       {stage.label}
     </span>
+  );
+}
+
+// The finer-grained status within whichever gate it's in — "Pending
+// Project Manager review", "Pending SLT review", "Rejected", "Not yet
+// scored", etc. (see gate1Sub/gate2Sub/gate3Sub in NpdStageTracker.jsx).
+// This used to only be visible as a hover tooltip on the Stage badge above;
+// it's its own column now so it doesn't need a hover to be seen.
+function StatusBadge({ request }) {
+  const stage = npdProjectStage(request);
+  return (
+    <span
+      className={`inline-block max-w-full rounded px-1.5 py-1 text-left text-[10px] font-semibold leading-snug ${
+        STAGE_BADGE_COLORS[stage.accent] || STAGE_BADGE_COLORS.slate
+      }`}
+    >
+      {stage.sub}
+    </span>
+  );
+}
+
+// Compact Volume/Revenue/GP$ readout so these are visible straight from the
+// board without opening a request, per explicit request. Renders nothing
+// (a plain dash) once a request has none of the three filled in yet, same
+// "quiet until there's something to show" convention as PriorityBadge.
+function EconomicsCell({ request }) {
+  const vol = fmtVolume(request.annual_volume_kg);
+  const rev = fmtCompactMoney(request.annual_revenue);
+  const gp = fmtCompactMoney(request.annual_gp_dollars);
+  if (!vol && !rev && !gp) {
+    return <span className="text-[10px] text-slate-400 dark:text-slate-500">—</span>;
+  }
+  const rows = [
+    ["Vol", vol],
+    ["Rev", rev],
+    ["GP$", gp],
+  ];
+  return (
+    <div className="space-y-0.5">
+      {rows.map(([label, val]) => (
+        <div key={label} className="flex items-baseline gap-1 text-[10px] leading-tight">
+          <span className="w-6 shrink-0 font-semibold text-slate-500 dark:text-slate-400">{label}</span>
+          <span className="truncate font-medium tabular-nums text-slate-800 dark:text-slate-200">{val || "—"}</span>
+        </div>
+      ))}
+    </div>
   );
 }
 
@@ -309,10 +389,20 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
                 </div>
                 <div className="mt-1 text-[11px] font-semibold leading-snug text-slate-900 dark:text-white">{r.product_name}</div>
                 <div className="text-[10px] text-slate-500 dark:text-slate-400">{r.customer_name}</div>
+                <div className="mt-1.5">
+                  <StatusBadge request={r} />
+                </div>
                 <div className="mt-2 flex flex-wrap items-center gap-1">
                   <PriorityBadge tier={r.priority_tier} score={r.weighted_score} />
-                  {r.plant ? <span className={`${BADGE} bg-amber-100 text-amber-900 ring-1 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-800`}>{r.plant}</span> : null}
+                  {plantList(r.plant).map((p) => (
+                    <span key={p} className={`${BADGE} bg-amber-100 text-amber-900 ring-1 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-800`}>
+                      {p}
+                    </span>
+                  ))}
                   {r.channel ? <span className={`${BADGE} bg-sky-100 text-sky-900 ring-1 ring-sky-200 dark:bg-sky-950/40 dark:text-sky-200 dark:ring-sky-800`}>{r.channel}</span> : null}
+                </div>
+                <div className="mt-2 border-t border-slate-100 pt-2 dark:border-white/5">
+                  <EconomicsCell request={r} />
                 </div>
                 <div className="mt-2 flex items-center justify-between gap-2">
                   <RequesterCell name={r.created_by_name} />
@@ -327,15 +417,17 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
 
           {/* ── Desktop / tablet table (md and above) ───────────────────── */}
           <div className="hidden md:block overflow-x-auto">
-            <table className="w-full min-w-[760px] border-collapse border border-slate-200 text-xs dark:border-slate-600/50">
+            <table className="w-full min-w-[820px] border-collapse border border-slate-200 text-xs dark:border-slate-600/50">
               <thead className="sticky top-0 z-10 border-b-2 border-slate-300 backdrop-blur-sm dark:border-slate-600">
                 <tr>
-                  <th className={thClass("id", "w-[10%]")}>Request #</th>
-                  <th className={thClass("requester", "w-[14%]")}>Created by</th>
-                  <th className={thClass("product", "w-[26%]")}>Product / Customer</th>
-                  <th className={thClass("plant", "hidden lg:table-cell w-[10%]")}>Plant</th>
-                  <th className={thClass("channel", "hidden lg:table-cell w-[10%]")}>Channel</th>
-                  <th className={thClass("start", "w-[10%]")}>Created</th>
+                  <th className={thClass("id", "w-[9%]")}>Request #</th>
+                  <th className={thClass("product", "w-[18%]")}>Product / Customer</th>
+                  <th className={thClass("plant", "hidden xl:table-cell w-[9%]")}>Plant</th>
+                  <th className={thClass("channel", "hidden xl:table-cell w-[7%]")}>Channel</th>
+                  <th className={thClass("economics", "w-[14%]")}>Volume / Revenue / GP$</th>
+                  <th className={thClass("status", "w-[11%]")}>Status</th>
+                  <th className={thClass("requester", "hidden lg:table-cell w-[10%]")}>Created by</th>
+                  <th className={thClass("start", "hidden lg:table-cell w-[8%]")}>Created</th>
                   <th className={thClass("actions", "text-center w-[12%]", true)}>Actions</th>
                 </tr>
               </thead>
@@ -343,15 +435,9 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
                 {filtered.map((r, rowIdx) => (
                   <tr key={r.id} className="group border-b border-slate-200/80 transition-colors dark:border-slate-700/50">
                     <td className={tdClass("id", rowIdx)}>
-                      <div className="flex flex-col gap-1">
-                        <Link to={`/npd/requests/${r.id}`} className="font-semibold text-[#0B3EAF] hover:underline dark:text-[#A7D344]">
-                          {r.request_number}
-                        </Link>
-                        <StageBadge request={r} />
-                      </div>
-                    </td>
-                    <td className={tdClass("requester", rowIdx, "overflow-hidden")}>
-                      <RequesterCell name={r.created_by_name} />
+                      <Link to={`/npd/requests/${r.id}`} className="text-[11px] font-semibold leading-snug text-[#0B3EAF] hover:underline dark:text-[#A7D344]">
+                        {r.request_number}
+                      </Link>
                     </td>
                     <td className={tdClass("product", rowIdx, "align-top")}>
                       <div className="min-w-0 overflow-hidden">
@@ -364,13 +450,39 @@ export default function NpdRequestBoardTable({ requests, loading, onDelete, dele
                         </div>
                       </div>
                     </td>
-                    <td className={`${tdClass("plant", rowIdx)} hidden lg:table-cell`}>
-                      <span className="text-[10px] font-medium text-slate-800 dark:text-slate-200">{r.plant || "—"}</span>
+                    <td className={`${tdClass("plant", rowIdx)} hidden xl:table-cell`}>
+                      <div className="flex flex-wrap gap-1">
+                        {plantList(r.plant).length > 0 ? (
+                          plantList(r.plant).map((p) => (
+                            <span
+                              key={p}
+                              className="inline-block max-w-full truncate rounded bg-amber-100 px-1.5 py-0.5 text-[9px] font-semibold text-amber-900 ring-1 ring-amber-200 dark:bg-amber-950/40 dark:text-amber-200 dark:ring-amber-800"
+                              title={p}
+                            >
+                              {p}
+                            </span>
+                          ))
+                        ) : (
+                          <span className="text-[10px] text-slate-400 dark:text-slate-500">—</span>
+                        )}
+                      </div>
                     </td>
-                    <td className={`${tdClass("channel", rowIdx)} hidden lg:table-cell`}>
+                    <td className={`${tdClass("channel", rowIdx)} hidden xl:table-cell`}>
                       <span className="text-[10px] font-medium text-slate-800 dark:text-slate-200">{r.channel || "—"}</span>
                     </td>
-                    <td className={tdClass("start", rowIdx)}>
+                    <td className={tdClass("economics", rowIdx)}>
+                      <EconomicsCell request={r} />
+                    </td>
+                    <td className={tdClass("status", rowIdx)}>
+                      <div className="flex flex-col items-start gap-1">
+                        <StageBadge request={r} />
+                        <StatusBadge request={r} />
+                      </div>
+                    </td>
+                    <td className={`${tdClass("requester", rowIdx, "overflow-hidden")} hidden lg:table-cell`}>
+                      <RequesterCell name={r.created_by_name} />
+                    </td>
+                    <td className={`${tdClass("start", rowIdx)} hidden lg:table-cell`}>
                       <span className="text-[10px] font-medium text-slate-800 dark:text-slate-200">{formatDate(r.created_at)}</span>
                     </td>
                     <td className={tdClass("actions", rowIdx, "", true)}>

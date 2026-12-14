@@ -310,6 +310,26 @@ async function loadTasksWithDependencies(requestId) {
     depsByTask.get(row.task_id).push({ id: row.dep_id, task_code: row.dep_code, title: row.dep_title, status: row.dep_status });
   }
 
+  // Per-task document uploads (2026-12-14) — fetched here, one query for
+  // every task on the request, and embedded directly on each task object so
+  // the frontend gets them for free from the same GET that loads the task
+  // list (no extra round trip per task). Reuses npd_attachments (the same
+  // table Gate 1's request-level attachments use) scoped by gate2_task_id —
+  // see the schema migration note in config/database/sqlite.js/postgres.js.
+  const attachRows = await db
+    .prepare(
+      `SELECT a.*, u.name AS uploaded_by_name FROM npd_attachments a
+       LEFT JOIN users u ON u.id = a.uploaded_by
+       WHERE a.gate2_task_id IN (${placeholders})
+       ORDER BY a.uploaded_at DESC`
+    )
+    .all(...ids);
+  const attachByTask = new Map();
+  for (const row of attachRows) {
+    if (!attachByTask.has(row.gate2_task_id)) attachByTask.set(row.gate2_task_id, []);
+    attachByTask.get(row.gate2_task_id).push(row);
+  }
+
   return tasks.map((t) => {
     const depends_on = depsByTask.get(t.id) || [];
     return {
@@ -318,8 +338,59 @@ async function loadTasksWithDependencies(requestId) {
       duration_days: durationDays(t.start_date, t.end_date),
       depends_on,
       blocked_by_dependency: depends_on.some((d) => d.status !== "completed"),
+      attachments: attachByTask.get(t.id) || [],
     };
   });
+}
+
+// Add a document to one Gate 2 task — not admin-gated, same as Gate 1's own
+// request-level attachments (any NPD-access user can attach a file; only
+// removing one is restricted, see deleteTaskAttachment below). Works
+// identically whether the task is one of the seeded template tasks or one a
+// user added by hand ("custom task") — both are just ordinary rows in
+// npd_gate2_tasks, so nothing here distinguishes them.
+async function addTaskAttachment({ requestId, taskId, user, fileName, originalFileName, fileUrl, fileType }) {
+  const request = await fetchRequestOrThrow(requestId);
+  if (!isGate1Approved(request)) throw httpError(400, "Gate 2 unlocks once this request's Gate 1 review is Approved.");
+  const task = await db.prepare("SELECT id FROM npd_gate2_tasks WHERE id = ? AND request_id = ? AND deleted_at IS NULL").get(taskId, requestId);
+  if (!task) throw httpError(404, "Task not found.");
+
+  const now = new Date().toISOString();
+  await db
+    .prepare(
+      `INSERT INTO npd_attachments (request_id, step_id, gate2_task_id, uploaded_by, file_name, original_file_name, file_url, file_type, uploaded_at)
+       VALUES (?, NULL, ?, ?, ?, ?, ?, ?, ?)`
+    )
+    .run(requestId, taskId, user.id, fileName, originalFileName, fileUrl, fileType, now);
+
+  await logActivity({
+    requestId,
+    user,
+    action: "gate2_task_attachment_added",
+    description: `${user.name} uploaded "${originalFileName}" to a Gate 2 task.`,
+  });
+
+  return getGate2Status(requestId, user);
+}
+
+// Only the person who uploaded a file, or a Gate 2 Admin, can remove it —
+// same convention as deleting a task itself being admin-only, but relaxed
+// for the uploader's own file so a quick mistake doesn't need an admin.
+async function deleteTaskAttachment({ requestId, taskId, attachmentId, user }) {
+  await fetchRequestOrThrow(requestId);
+  const attachment = await db
+    .prepare("SELECT * FROM npd_attachments WHERE id = ? AND request_id = ? AND gate2_task_id = ?")
+    .get(attachmentId, requestId, taskId);
+  if (!attachment) throw httpError(404, "Attachment not found.");
+
+  const isAdmin = await isGate2Admin(user);
+  const isUploader = attachment.uploaded_by != null && Number(attachment.uploaded_by) === Number(user?.id);
+  if (!isAdmin && !isUploader) {
+    throw httpError(403, "Only the person who uploaded this file, or a Gate 2 Admin, can remove it.");
+  }
+
+  await db.prepare("DELETE FROM npd_attachments WHERE id = ?").run(attachmentId);
+  return getGate2Status(requestId, user);
 }
 
 // Real users available to pick as a task's "Assigned to" notification
@@ -1064,6 +1135,8 @@ module.exports = {
   updateGate2Task,
   deleteGate2Task,
   setTaskDependencies,
+  addTaskAttachment,
+  deleteTaskAttachment,
   submitForGate2Review,
   recordGate2Decision,
   listMyPendingGate2Decisions,

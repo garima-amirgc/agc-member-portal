@@ -1195,6 +1195,49 @@ async function migrateColumns(client) {
     "CREATE INDEX IF NOT EXISTS idx_npd_activity_log_request ON npd_activity_log (request_id)",
     "CREATE INDEX IF NOT EXISTS idx_npd_request_approvers_request ON npd_request_approvers (request_id)",
     "CREATE INDEX IF NOT EXISTS idx_npd_request_approvers_user ON npd_request_approvers (user_id)",
+    // Project Manager review (2026-12-14) — a new review round that sits
+    // BEFORE the SLT round above, added by explicit request: "before
+    // sending this request i want to send the Gate 1 details to the
+    // Project manager so if any field is missing he or she can fill or
+    // update that and then once they approve it then only it should send
+    // to SLT". Mirrors the SLT round's shape exactly (its own
+    // admin-managed roster + its own per-request approver/decision table),
+    // with one difference: on the SLT round the requester picks the SLT
+    // approver(s) themselves; here, the Project Manager who approves is
+    // the one who picks which SLT member(s) it then goes to (see
+    // recordPmDecision/sendToSlt in npdWorkflow.service.js). Same
+    // any-ONE-of-many semantics as SLT — first PM response wins, not a
+    // unanimous vote. All additive/nullable, so this is a fully optional
+    // stage: a request nobody ever sent to a Project Manager behaves
+    // exactly as before and can still go straight to SLT.
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS pm_review_status TEXT CHECK (pm_review_status IS NULL OR pm_review_status IN ('pending_review','approved','rejected','hold'))",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS pm_submitted_for_review_at TIMESTAMPTZ",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS pm_submitted_by INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS pm_decision_by INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS pm_decision_at TIMESTAMPTZ",
+    "ALTER TABLE npd_requests ADD COLUMN IF NOT EXISTS pm_decision TEXT",
+    // Roster of people who can be picked as a Project Manager when a
+    // request is submitted for PM review. Same admin-managed "allowlist"
+    // shape as npd_slt_users above — being on this list doesn't grant
+    // module access by itself, it just makes someone selectable.
+    `CREATE TABLE IF NOT EXISTS npd_pm_users (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )`,
+    // Who a specific request was actually sent to for Project Manager
+    // review (a subset of npd_pm_users, chosen per-request by whoever
+    // submitted it). Identical shape to npd_request_approvers above.
+    `CREATE TABLE IF NOT EXISTS npd_request_pm_approvers (
+      id SERIAL PRIMARY KEY,
+      request_id INTEGER NOT NULL REFERENCES npd_requests(id) ON DELETE CASCADE,
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      assigned_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP,
+      decided_at TIMESTAMPTZ,
+      UNIQUE(request_id, user_id)
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_npd_requests_pm_review_status ON npd_requests (pm_review_status)",
+    "CREATE INDEX IF NOT EXISTS idx_npd_request_pm_approvers_request ON npd_request_pm_approvers (request_id)",
+    "CREATE INDEX IF NOT EXISTS idx_npd_request_pm_approvers_user ON npd_request_pm_approvers (user_id)",
     // Gate 1 scoring rules (2026-11-15) — the weights/thresholds/priority
     // cutoffs npdScoring.js used to have hardcoded, now editable by anyone
     // with NPD access. Append-only: updateScoringConfig() in
@@ -1315,6 +1358,12 @@ async function migrateColumns(client) {
     "CREATE INDEX IF NOT EXISTS idx_npd_gate2_tasks_request ON npd_gate2_tasks (request_id)",
     "CREATE INDEX IF NOT EXISTS idx_npd_gate2_task_deps_task ON npd_gate2_task_dependencies (task_id)",
     "CREATE INDEX IF NOT EXISTS idx_npd_gate2_task_deps_depends_on ON npd_gate2_task_dependencies (depends_on_task_id)",
+    // Gate 2 per-task document uploads (2026-12-14) — see the matching
+    // migration (same name, same rationale) in config/database/sqlite.js.
+    // Reuses npd_attachments (Gate 1's own request-level attachments table)
+    // via a nullable gate2_task_id FK rather than a new table.
+    "ALTER TABLE npd_attachments ADD COLUMN IF NOT EXISTS gate2_task_id INTEGER REFERENCES npd_gate2_tasks(id) ON DELETE CASCADE",
+    "CREATE INDEX IF NOT EXISTS idx_npd_attachments_gate2_task ON npd_attachments (gate2_task_id)",
     // Gate 2 task "Assigned to" (2026-11-24) — a separate, optional, real
     // system-user field for notification purposes only. owner_name above
     // stays exactly as-is (free text, often several names like "Ali /

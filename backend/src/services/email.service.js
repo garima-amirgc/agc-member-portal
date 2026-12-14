@@ -1096,13 +1096,13 @@ async function sendSltReviewRequestedEmail({
     .replace(/\/+$/, "");
   const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
 
-  const subject = `SLT review needed: ${requestNumber} — ${productName}`;
+  const subject = `SLT review needed: ${requestNumber} — ${productName || "Untitled request"}`;
   const text = [
     `Hello${recipientName ? ` ${recipientName}` : ""},`,
     "",
     `${requesterName || "Someone"} sent a New Product Development Gate 1 request to you for SLT review.`,
     "",
-    `Request: ${requestNumber} — ${productName}`,
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
     `Customer: ${customerName || "—"}`,
     weightedScore != null ? `Weighted Score: ${weightedScore}${priorityTier ? ` (${priorityTier})` : ""}` : "",
     "",
@@ -1120,7 +1120,7 @@ async function sendSltReviewRequestedEmail({
   <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
   <p style="margin:0 0 16px 0;"><strong>${escapeHtml(requesterName || "Someone")}</strong> sent a New Product Development Gate 1 request to you for SLT review.</p>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
-    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
     ${
       weightedScore != null
@@ -1173,7 +1173,7 @@ async function sendSltDecisionEmail({
     "",
     `${decidedByName || "An SLT approver"} recorded a decision on your New Product Development Gate 1 request.`,
     "",
-    `Request: ${requestNumber} — ${productName}`,
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
     `Customer: ${customerName || "—"}`,
     `Decision: ${decisionLabel}`,
     "",
@@ -1189,7 +1189,7 @@ async function sendSltDecisionEmail({
   <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
   <p style="margin:0 0 16px 0;"><strong>${escapeHtml(decidedByName || "An SLT approver")}</strong> recorded a decision on your New Product Development Gate 1 request.</p>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
-    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Decision</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(decisionLabel)}</td></tr>
   </table>
@@ -1202,6 +1202,150 @@ async function sendSltDecisionEmail({
   const html = emailShell({
     title: subject,
     preheader: `${decidedByName || "An SLT approver"} — ${decisionLabel} on ${requestNumber}`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
+/**
+ * Project Manager counterpart of sendSltReviewRequestedEmail above, for the
+ * new PM review stage that sits in front of SLT review (2026-12-14). Sent
+ * per Project Manager when a request is submitted for PM review
+ * (npdWorkflow.service.js's submitForPmReview), same fire-and-forget
+ * pattern.
+ */
+async function sendPmReviewRequestedEmail({
+  to,
+  recipientName,
+  requesterName,
+  requestNumber,
+  customerName,
+  productName,
+  weightedScore,
+  priorityTier,
+  requestId,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+
+  const subject = `Project Manager review needed: ${requestNumber} — ${productName || "Untitled request"}`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    `${requesterName || "Someone"} sent a New Product Development Gate 1 request to you for Project Manager review.`,
+    "",
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
+    `Customer: ${customerName || "—"}`,
+    weightedScore != null ? `Weighted Score: ${weightedScore}${priorityTier ? ` (${priorityTier})` : ""}` : "",
+    "",
+    "If anything on the scorecard is missing, you can fill it in or update it yourself before approving.",
+    "Any one of the people this was sent to approving, rejecting, or putting it on hold settles it for everyone.",
+    "Approving is also where you pick which SLT member(s) this then goes to.",
+    "",
+    `Review it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">Project Manager review needed</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;"><strong>${escapeHtml(requesterName || "Someone")}</strong> sent a New Product Development Gate 1 request to you for Project Manager review.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    ${
+      weightedScore != null
+        ? `<tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Weighted Score</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(String(weightedScore))}${priorityTier ? ` (${escapeHtml(priorityTier)})` : ""}</td></tr>`
+        : ""
+    }
+  </table>
+  <p style="margin:0 0 16px 0;font-size:13px;color:#475569;">If anything on the scorecard is missing, you can fill it in or update it yourself before approving. Any one of the people this was sent to approving, rejecting, or putting it on hold settles it for everyone — this isn't a unanimous vote. Approving is also where you pick which SLT member(s) this then goes to.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Review request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `${requesterName || "Someone"} sent ${requestNumber} for your Project Manager review`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
+/**
+ * Sent to the person who submitted a Gate 1 request once any one of its
+ * Project Managers records a decision (approved / rejected / hold) — closes
+ * the loop started by sendPmReviewRequestedEmail above. Fired from
+ * npdWorkflow.service.js's recordPmDecision, same fire-and-forget pattern.
+ * When the decision is "approved" the request has already moved on to SLT
+ * review by the time this sends, so sendSltReviewRequestedEmail/
+ * sendToSlt in npdWorkflow.service.js covers notifying the SLT member(s) —
+ * this email is really only informative for Reject/Hold, but is sent either
+ * way for a consistent "here's what happened to your request" trail.
+ */
+async function sendPmDecisionEmail({
+  to,
+  recipientName,
+  decidedByName,
+  requestNumber,
+  customerName,
+  productName,
+  decisionLabel,
+  requestId,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+
+  const subject = `Project Manager decision on ${requestNumber}: ${decisionLabel}`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    `${decidedByName || "A Project Manager"} recorded a decision on your New Product Development Gate 1 request.`,
+    "",
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
+    `Customer: ${customerName || "—"}`,
+    `Decision: ${decisionLabel}`,
+    "",
+    `View it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">Project Manager decision recorded</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;"><strong>${escapeHtml(decidedByName || "A Project Manager")}</strong> recorded a decision on your New Product Development Gate 1 request.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Decision</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(decisionLabel)}</td></tr>
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">View request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `${decidedByName || "A Project Manager"} — ${decisionLabel} on ${requestNumber}`,
     bodyHtml,
   });
 
@@ -1232,13 +1376,13 @@ async function sendGate2ReviewRequestedEmail({
     .replace(/\/+$/, "");
   const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
 
-  const subject = `Gate 2 sign-off needed: ${requestNumber} — ${productName}`;
+  const subject = `Gate 2 sign-off needed: ${requestNumber} — ${productName || "Untitled request"}`;
   const text = [
     `Hello${recipientName ? ` ${recipientName}` : ""},`,
     "",
     `${requesterName || "Someone"} sent a New Product Development Gate 2 action tracker to you for sign-off — all of its tasks are now Completed.`,
     "",
-    `Request: ${requestNumber} — ${productName}`,
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
     `Customer: ${customerName || "—"}`,
     "",
     "Any one of the people this was sent to recording a decision settles it for everyone.",
@@ -1255,7 +1399,7 @@ async function sendGate2ReviewRequestedEmail({
   <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
   <p style="margin:0 0 16px 0;"><strong>${escapeHtml(requesterName || "Someone")}</strong> sent a New Product Development Gate 2 action tracker to you for sign-off — all of its tasks are now Completed.</p>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
-    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
   </table>
   <p style="margin:0 0 16px 0;font-size:13px;color:#475569;">Any one of the people this was sent to recording a decision settles it for everyone — this isn't a unanimous vote.</p>
@@ -1303,7 +1447,7 @@ async function sendGate2DecisionEmail({
     "",
     `${decidedByName || "An approver"} recorded a Gate 2 decision on your New Product Development request.`,
     "",
-    `Request: ${requestNumber} — ${productName}`,
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
     `Customer: ${customerName || "—"}`,
     `Decision: ${decisionLabel}`,
     "",
@@ -1319,7 +1463,7 @@ async function sendGate2DecisionEmail({
   <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
   <p style="margin:0 0 16px 0;"><strong>${escapeHtml(decidedByName || "An approver")}</strong> recorded a Gate 2 decision on your New Product Development request.</p>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
-    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Decision</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(decisionLabel)}</td></tr>
   </table>
@@ -1362,13 +1506,13 @@ async function sendGate3LaunchCompletedEmail({
     .replace(/\/+$/, "");
   const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
 
-  const subject = `Launch complete: ${requestNumber} — ${productName}`;
+  const subject = `Launch complete: ${requestNumber} — ${productName || "Untitled request"}`;
   const text = [
     `Hello${recipientName ? ` ${recipientName}` : ""},`,
     "",
     `${completedByName || "Someone"} marked the Gate 3 launch plan complete for your New Product Development request.`,
     "",
-    `Request: ${requestNumber} — ${productName}`,
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
     `Customer: ${customerName || "—"}`,
     "",
     `View it: ${requestUrl}`,
@@ -1383,7 +1527,7 @@ async function sendGate3LaunchCompletedEmail({
   <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
   <p style="margin:0 0 16px 0;"><strong>${escapeHtml(completedByName || "Someone")}</strong> marked the Gate 3 launch plan complete for your New Product Development request.</p>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
-    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
   </table>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
@@ -1433,7 +1577,7 @@ async function sendGate2TaskReadyEmail({
     "",
     `A Gate 2 task assigned to you is now ready to start — every task it depends on has been marked Completed.`,
     "",
-    `Request: ${requestNumber} — ${productName}`,
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
     `Customer: ${customerName || "—"}`,
     `Task: ${taskCode} — ${taskTitle}`,
     "",
@@ -1449,7 +1593,7 @@ async function sendGate2TaskReadyEmail({
   <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
   <p style="margin:0 0 16px 0;">A Gate 2 task assigned to you is now ready to start — every task it depends on has been marked <strong>Completed</strong>.</p>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
-    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskCode)} — ${escapeHtml(taskTitle)}</td></tr>
   </table>
@@ -1500,7 +1644,7 @@ async function sendGate2TaskAssignedEmail({
     "",
     `You've been made the Owner of a Gate 2 task — you're responsible for getting it done.`,
     "",
-    `Request: ${requestNumber} — ${productName}`,
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
     `Customer: ${customerName || "—"}`,
     `Task: ${taskCode} — ${taskTitle}`,
     "",
@@ -1516,7 +1660,7 @@ async function sendGate2TaskAssignedEmail({
   <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
   <p style="margin:0 0 16px 0;">You've been made the <strong>Owner</strong> of a Gate 2 task — you're responsible for getting it done.</p>
   <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
-    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
     <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskCode)} — ${escapeHtml(taskTitle)}</td></tr>
   </table>
@@ -1559,6 +1703,8 @@ module.exports = {
   sendCalendarDigestEmail,
   sendSltReviewRequestedEmail,
   sendSltDecisionEmail,
+  sendPmReviewRequestedEmail,
+  sendPmDecisionEmail,
   sendGate2ReviewRequestedEmail,
   sendGate2DecisionEmail,
   sendGate2TaskReadyEmail,

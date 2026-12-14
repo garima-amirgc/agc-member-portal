@@ -11,6 +11,7 @@ export default function NpdAdminPage() {
   const [accessUsers, setAccessUsers] = useState([]);
   const [deleteAccessUsers, setDeleteAccessUsers] = useState([]);
   const [sltUsers, setSltUsers] = useState([]);
+  const [pmUsers, setPmUsers] = useState([]);
   const [gate1Admins, setGate1Admins] = useState([]);
   const [gate2Admins, setGate2Admins] = useState([]);
   const [gate3Admins, setGate3Admins] = useState([]);
@@ -21,6 +22,7 @@ export default function NpdAdminPage() {
   const [addAccessUserId, setAddAccessUserId] = useState("");
   const [addDeleteUserId, setAddDeleteUserId] = useState("");
   const [addSltUserId, setAddSltUserId] = useState("");
+  const [addPmUserId, setAddPmUserId] = useState("");
   const [addGate1AdminId, setAddGate1AdminId] = useState("");
   const [addGate2AdminId, setAddGate2AdminId] = useState("");
   const [addGate3AdminId, setAddGate3AdminId] = useState("");
@@ -29,11 +31,12 @@ export default function NpdAdminPage() {
     setLoading(true);
     setError("");
     try {
-      const [usersRes, accessRes, deleteAccessRes, sltRes, gate1AdminsRes, gate2AdminsRes, gate3AdminsRes, taskLibraryRes, ownerOptionsRes] = await Promise.all([
+      const [usersRes, accessRes, deleteAccessRes, sltRes, pmRes, gate1AdminsRes, gate2AdminsRes, gate3AdminsRes, taskLibraryRes, ownerOptionsRes] = await Promise.all([
         api.get("/npd/admin/assignable-users"),
         api.get("/npd/admin/access-users"),
         api.get("/npd/admin/delete-access-users"),
         api.get("/npd/admin/slt-users"),
+        api.get("/npd/admin/pm-users"),
         api.get("/npd/admin/gate1-admins"),
         api.get("/npd/admin/gate2-admins"),
         api.get("/npd/admin/gate3-admins"),
@@ -44,6 +47,7 @@ export default function NpdAdminPage() {
       setAccessUsers(Array.isArray(accessRes.data) ? accessRes.data : []);
       setDeleteAccessUsers(Array.isArray(deleteAccessRes.data) ? deleteAccessRes.data : []);
       setSltUsers(Array.isArray(sltRes.data) ? sltRes.data : []);
+      setPmUsers(Array.isArray(pmRes.data) ? pmRes.data : []);
       setGate1Admins(Array.isArray(gate1AdminsRes.data) ? gate1AdminsRes.data : []);
       setGate2Admins(Array.isArray(gate2AdminsRes.data) ? gate2AdminsRes.data : []);
       setGate3Admins(Array.isArray(gate3AdminsRes.data) ? gate3AdminsRes.data : []);
@@ -123,6 +127,28 @@ export default function NpdAdminPage() {
       setSltUsers(data);
     } catch (err) {
       setError(friendlyErrorMessage(err, "Could not remove SLT member."));
+    }
+  };
+
+  const addPmMember = async () => {
+    if (!addPmUserId) return;
+    setError("");
+    try {
+      const { data } = await api.post("/npd/admin/pm-users", { user_id: Number(addPmUserId) });
+      setPmUsers(data);
+      setAddPmUserId("");
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not add Project Manager."));
+    }
+  };
+
+  const removePmMember = async (userId) => {
+    setError("");
+    try {
+      const { data } = await api.delete(`/npd/admin/pm-users/${userId}`);
+      setPmUsers(data);
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not remove Project Manager."));
     }
   };
 
@@ -295,7 +321,7 @@ export default function NpdAdminPage() {
     <div className={PAGE_SHELL}>
       <PageHeader
         title="New Product Development — Administration"
-        subtitle="Control who can access this module, who can delete requests, and who can be sent requests for SLT review."
+        subtitle="Control who can access this module, who can delete requests, and who can be sent requests for Project Manager and SLT review."
       />
 
       {error ? (
@@ -409,10 +435,11 @@ export default function NpdAdminPage() {
           <section className="card p-4 sm:p-6">
             <h2 className="mb-1 text-lg font-semibold text-[#000000] dark:text-white">Who can be chosen as an SLT approver</h2>
             <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
-              One shared roster for both sign-off rounds: when someone submits a request for Gate 1 review, or
-              sends a Gate 2 action tracker for sign-off once every task is Completed, they pick who it goes to
-              from this same list. Being listed here doesn't grant access to this module on its own — it just
-              makes someone selectable for either round.
+              One shared roster for both sign-off rounds: a Project Manager picks who this goes to from this list
+              when they approve a Gate 1 request (see the Project Manager roster below), and whoever sends a Gate
+              2 action tracker for sign-off once every task is Completed also picks from this same list. Being
+              listed here doesn't grant access to this module on its own — it just makes someone selectable for
+              either round.
             </p>
             <div className="mb-3 flex flex-wrap gap-2">
               <select className={FIELD} value={addSltUserId} onChange={(e) => setAddSltUserId(e.target.value)}>
@@ -449,6 +476,59 @@ export default function NpdAdminPage() {
                     <button
                       type="button"
                       onClick={() => removeSltMember(u.user_id)}
+                      className="rounded border border-red-300 px-2 py-1 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:text-red-300"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="card p-4 sm:p-6">
+            <h2 className="mb-1 text-lg font-semibold text-[#000000] dark:text-white">Who can be chosen as a Project Manager</h2>
+            <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+              The new Gate 1 review stage that sits in front of SLT: a requester sends a request to one or more
+              people from this list, who can fill in anything missing before approving it on to SLT (or
+              rejecting/holding it back to the requester). Being listed here doesn't grant access to this module
+              on its own — it just makes someone selectable as a Project Manager.
+            </p>
+            <div className="mb-3 flex flex-wrap gap-2">
+              <select className={FIELD} value={addPmUserId} onChange={(e) => setAddPmUserId(e.target.value)}>
+                <option value="">Select a user to add as Project Manager…</option>
+                {users
+                  .filter((u) => !pmUsers.some((p) => p.user_id === u.id))
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.email})
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                onClick={addPmMember}
+                disabled={!addPmUserId}
+                className="rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
+              >
+                Add Project Manager
+              </button>
+            </div>
+            {pmUsers.length === 0 ? (
+              <p className="text-sm italic text-slate-500 dark:text-slate-400">
+                No one is on the Project Manager list yet — requests can't be submitted for Project Manager review
+                until at least one person is added here.
+              </p>
+            ) : (
+              <ul className="space-y-1">
+                {pmUsers.map((u) => (
+                  <li key={u.user_id} className="flex items-center justify-between rounded border border-slate-200 px-3 py-2 text-sm dark:border-slate-800">
+                    <span>
+                      {u.name} <span className="text-slate-500 dark:text-slate-400">({u.email})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removePmMember(u.user_id)}
                       className="rounded border border-red-300 px-2 py-1 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:text-red-300"
                     >
                       Remove

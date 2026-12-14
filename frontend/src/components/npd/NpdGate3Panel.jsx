@@ -352,10 +352,19 @@ export default function NpdGate3Panel({ requestId, onRequestChanged, view: viewP
 
     const dateLabel = (ms) => gate3FmtDate(new Date(ms).toISOString().slice(0, 10));
 
+    // Minimum pixel width for the Timeline column, sized to the number of
+    // month labels it has to show (2026-12-14 fix — with a fixed 220px
+    // floor, a chart covering several months squeezed every tick into that
+    // same narrow strip and neighboring month labels ("SEP 2026"/"OCT 2026")
+    // overlapped into unreadable text). ~110px per month tick is comfortably
+    // more than the widest label ("SEP 2026" etc.) ever needs.
+    const timelineMinPx = Math.max(220, monthTicks.length * 110);
+
     return {
       rows,
       weekendBands,
       monthTicks,
+      timelineMinPx,
       todayPct: pctAt(gate3UtcTime(todayStr)),
       rangeStartLabel: dateLabel(min),
       rangeEndLabel: dateLabel(max - GATE3_GANTT_DAY_MS),
@@ -486,9 +495,10 @@ export default function NpdGate3Panel({ requestId, onRequestChanged, view: viewP
 
                 <div className="overflow-x-auto">
                   <div
-                    className="grid min-w-[1420px] items-center gap-x-2"
+                    className="grid items-center gap-x-2"
                     style={{
-                      gridTemplateColumns: "52px 108px minmax(170px,230px) 118px 52px 92px 92px 92px 92px 118px 72px 190px minmax(220px,1fr)",
+                      gridTemplateColumns: `52px 108px minmax(170px,230px) 118px 52px 92px 92px 92px 92px 118px 72px 190px minmax(${gantt.timelineMinPx}px,1fr)`,
+                      minWidth: `${1200 + gantt.timelineMinPx}px`,
                     }}
                   >
                     {/* ── Header row — the same Step#/Department/Task/Owner/Pred./Planned
@@ -517,16 +527,34 @@ export default function NpdGate3Panel({ requestId, onRequestChanged, view: viewP
                         {label}
                       </div>
                     ))}
-                    <div className="relative h-5 border-b border-slate-200 pb-1.5 dark:border-slate-800" style={{ gridColumn: 13, gridRow: 1 }}>
-                      {gantt.monthTicks.map((tick, i) => (
-                        <div
-                          key={i}
-                          className="absolute top-0 h-full border-l border-slate-200 pl-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-slate-800 dark:text-slate-500"
-                          style={{ left: `${tick.pct}%` }}
-                        >
-                          {tick.label}
-                        </div>
-                      ))}
+                    {/* 2026-12-14 rebuild — the earlier version positioned
+                        each month label with `position: absolute`, which has
+                        no built-in guard against two labels drawing on top of
+                        each other; capping each one's width only reduced how
+                        badly they overlapped. This renders the month ticks as
+                        ordinary side-by-side flex boxes instead (each one's
+                        width is its real share of the date range), which the
+                        browser's own layout simply can't overlap — every
+                        label sits in its own box with a dividing line before
+                        it, calendar-header style. A month whose box is too
+                        narrow for its full "MON YYYY" text truncates with an
+                        ellipsis rather than spilling into its neighbor;
+                        hover (title) always shows the full label. */}
+                    <div className="flex h-5 border-b border-slate-200 pb-1.5 dark:border-slate-800" style={{ gridColumn: 13, gridRow: 1 }}>
+                      {gantt.monthTicks.map((tick, i) => {
+                        const nextPct = gantt.monthTicks[i + 1]?.pct ?? 100;
+                        const widthPct = Math.max(nextPct - tick.pct, 0);
+                        return (
+                          <div
+                            key={i}
+                            className="shrink-0 truncate border-l border-slate-200 pl-1 text-[10px] font-bold uppercase tracking-wide text-slate-400 dark:border-slate-800 dark:text-slate-500"
+                            style={{ width: `${widthPct}%` }}
+                            title={tick.label}
+                          >
+                            {tick.label}
+                          </div>
+                        );
+                      })}
                     </div>
 
                     {/* Background layer (weekend shading + today line), placed in the same
@@ -630,7 +658,10 @@ export default function NpdGate3Panel({ requestId, onRequestChanged, view: viewP
                     })}
                   </div>
 
-                  <div className="mt-1 flex min-w-[1420px] justify-end gap-3 text-[10px] text-slate-400 dark:text-slate-500">
+                  <div
+                    className="mt-1 flex justify-end gap-3 text-[10px] text-slate-400 dark:text-slate-500"
+                    style={{ minWidth: `${1200 + gantt.timelineMinPx}px` }}
+                  >
                     <span>Chart: {gantt.rangeStartLabel} → {gantt.rangeEndLabel}</span>
                   </div>
                 </div>
