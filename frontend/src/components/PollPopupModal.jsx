@@ -1,6 +1,17 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import api from "../services/api";
 import { resolvePublicMediaUrl } from "../utils/mediaUrl";
+import { HolidayFireworks, HolidaySnow, shouldShowHolidayEffects } from "./HolidayEffects";
+
+const ALIGN_CLASS = { left: "text-left", center: "text-center", right: "text-right" };
+
+// Display settings live inside the poll definition so no backend change is needed.
+export function normalizeDisplay(def) {
+  const raw = def && typeof def === "object" && def.display && typeof def.display === "object" ? def.display : {};
+  const align = (v) => (v === "center" || v === "right" ? v : "left");
+  const fx = raw.holiday_effects === "on" || raw.holiday_effects === "off" ? raw.holiday_effects : "auto";
+  return { title_align: align(raw.title_align), description_align: align(raw.description_align), holiday_effects: fx };
+}
 
 // Sections are optional — a poll with no `sections` (or with questions that
 // don't reference one) just renders as the plain flat list it always has.
@@ -58,6 +69,7 @@ function PollSlide({ poll, answers, setAnswers, saving }) {
     return m;
   }, [questions]);
   const unsectionedQuestions = questionsBySection.get("") || [];
+  const display = useMemo(() => normalizeDisplay(poll?.definition), [poll]);
   const bannerUrl = useMemo(() => resolvePublicMediaUrl(poll?.banner_image_url || ""), [poll?.banner_image_url]);
 
   const endAtLabel = useMemo(() => {
@@ -85,20 +97,20 @@ function PollSlide({ poll, answers, setAnswers, saving }) {
           />
         </div>
       ) : null}
-      <div className="pr-10">
+      <div className={display.title_align === "left" ? "pr-10" : "px-10"}>
         <div
           id="poll-popup-title"
-          className="font-[cursive] text-3xl leading-tight text-[#0B3EAF] dark:text-[#A7D344] sm:text-4xl"
+          className={`${ALIGN_CLASS[display.title_align]} font-[cursive] text-3xl leading-tight text-[#0B3EAF] dark:text-[#A7D344] sm:text-4xl`}
         >
           {poll.title || "Feedback"}
         </div>
         {poll.description ? (
-          <div className="mt-1 text-sm font-semibold leading-relaxed text-[#27418f]/80 dark:text-slate-200">
+          <div className={`${ALIGN_CLASS[display.description_align]} mt-1 text-sm font-semibold leading-relaxed text-[#27418f]/80 dark:text-slate-200`}>
             {poll.description}
           </div>
         ) : null}
         {endAtLabel ? (
-          <div className="mt-2 text-xs font-semibold text-[#27418f] dark:text-slate-200">
+          <div className={`${ALIGN_CLASS[display.description_align]} mt-2 text-xs font-semibold text-[#27418f] dark:text-slate-200`}>
             Submit by <span className="font-bold text-[#0B3EAF] dark:text-[#A7D344]">{endAtLabel}</span>
           </div>
         ) : null}
@@ -216,6 +228,10 @@ export default function PollPopupModal({
   const hasMultiple = list.length > 1;
   const answers = answersByPollId[poll?.id] || {};
   const questions = useMemo(() => normalizeDefinition(poll?.definition).questions, [poll]);
+  const showHolidayFx = useMemo(
+    () => shouldShowHolidayEffects(normalizeDisplay(poll?.definition).holiday_effects),
+    [poll]
+  );
 
   const setAnswers = useCallback(
     (updater) => {
@@ -331,6 +347,13 @@ export default function PollPopupModal({
           aria-hidden
         />
 
+        {showHolidayFx ? (
+          <>
+            <HolidayFireworks />
+            <HolidaySnow />
+          </>
+        ) : null}
+
         {hasMultiple ? (
           <>
             <button
@@ -405,6 +428,9 @@ export default function PollPopupModal({
 
           <PollSlide poll={poll} answers={answers} setAnswers={setAnswers} saving={saving} />
 
+          {/* A popup with no questions is just a message (e.g. a greeting) —
+              nothing to submit, so hide Later/Submit and let the × close it. */}
+          {previewMode || questions.length > 0 ? (
           <div className="mt-5 flex flex-wrap justify-end gap-2">
             {previewMode ? (
               <button type="button" className="btn-primary" onClick={() => onClose?.(poll.id)}>
@@ -421,6 +447,7 @@ export default function PollPopupModal({
               </>
             )}
           </div>
+          ) : null}
         </div>
       </div>
     </div>

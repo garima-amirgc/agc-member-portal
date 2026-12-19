@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import axios from "axios";
 import PageHeader from "../components/PageHeader";
-import PollPopupModal from "../components/PollPopupModal";
+import PollPopupModal, { normalizeDisplay } from "../components/PollPopupModal";
 import { PAGE_SHELL } from "../constants/pageLayout";
 import api from "../services/api";
 import { friendlyErrorMessage } from "../services/friendlyError";
@@ -45,6 +45,7 @@ function normalizeDefinition(def) {
   const qs = Array.isArray(d.questions) ? d.questions : [];
   return {
     schema_version: 1,
+    display: normalizeDisplay(d),
     sections,
     questions: qs
       .map((q) => ({
@@ -614,6 +615,64 @@ export default function AdminPollsPage() {
                   onChange={(e) => setEditing({ ...editing, description: e.target.value })}
                 />
               </div>
+              <div className="rounded-portal border border-slate-200 p-3 dark:border-slate-700">
+                <div className="text-sm font-semibold text-slate-900 dark:text-white">Popup look</div>
+                <div className="mt-2 grid gap-3 sm:grid-cols-3">
+                  {[
+                    { key: "title_align", label: "Title alignment" },
+                    { key: "description_align", label: "Description alignment" },
+                  ].map(({ key, label }) => (
+                    <div key={key}>
+                      <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
+                        {label}
+                      </div>
+                      <div className="inline-flex overflow-hidden rounded border border-slate-300 dark:border-slate-600" role="group">
+                        {["left", "center", "right"].map((a) => {
+                          const cur = normalizeDisplay(editing.definition)[key];
+                          return (
+                            <button
+                              key={a}
+                              type="button"
+                              aria-pressed={cur === a}
+                              onClick={() => {
+                                const next = normalizeDefinition(editing.definition);
+                                next.display = { ...next.display, [key]: a };
+                                setEditing({ ...editing, definition: next });
+                              }}
+                              className={`px-3 py-1.5 text-xs font-semibold capitalize ${
+                                cur === a
+                                  ? "bg-[#0B3EAF] text-white"
+                                  : "bg-white text-slate-700 hover:bg-slate-100 dark:bg-slate-700 dark:text-slate-200"
+                              }`}
+                            >
+                              {a}
+                            </button>
+                          );
+                        })}
+                      </div>
+                    </div>
+                  ))}
+                  <div>
+                    <div className="mb-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 dark:text-slate-300">
+                      Snow &amp; fireworks
+                    </div>
+                    <select
+                      className="w-full rounded border p-2 text-sm dark:bg-slate-700"
+                      value={normalizeDisplay(editing.definition).holiday_effects}
+                      onChange={(e) => {
+                        const next = normalizeDefinition(editing.definition);
+                        next.display = { ...next.display, holiday_effects: e.target.value };
+                        setEditing({ ...editing, definition: next });
+                      }}
+                    >
+                      <option value="auto">Holiday season only (Dec 1 – Jan 7)</option>
+                      <option value="on">Always</option>
+                      <option value="off">Never</option>
+                    </select>
+                  </div>
+                </div>
+              </div>
+
               <label className="flex items-center gap-2 text-sm">
                 <input
                   type="checkbox"
