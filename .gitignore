@@ -6,3 +6,7 @@ backend/uploads/*
 !.gitkeep
 .env.example
 
+
+Claude outputs/
+*-1.js
+*-1.jsx
