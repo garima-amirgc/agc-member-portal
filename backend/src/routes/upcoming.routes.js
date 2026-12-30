@@ -40,7 +40,7 @@ function normalizeBusinessUnitsArray(row) {
   return bu && BUSINESS_UNITS.includes(bu) ? [bu] : [];
 }
 
-const VALID_POSTED_BY = ["HR", "Social Committee", "IT", "Finance", "Food Safety", "Production", "FSQA", "Management", "Other"];
+const VALID_POSTED_BY = ["HR", "Social Committee", "IT", "Finance", "Safety", "Production", "FSQA", "Management", "Other"];
 
 function shapeUpcomingRow(row) {
   if (!row || typeof row !== "object") return row;

@@ -1,1 +1,1 @@
-export const DEPARTMENTS = ["IT", "Finance", "Sales", "Purchase", "Food Safety", "Production", "FSQA"];
+export const DEPARTMENTS = ["IT", "Finance", "Sales", "Purchase", "Safety", "Production", "FSQA"];

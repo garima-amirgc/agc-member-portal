@@ -1501,8 +1501,8 @@ async function initDb() {
         WHEN 'Finance' THEN 'Finance'
         WHEN 'Sales' THEN 'Sales'
         WHEN 'Purchase' THEN 'Purchase'
-        WHEN 'Safety' THEN 'Food Safety'
-        WHEN 'Food Safety' THEN 'Food Safety'
+        WHEN 'Safety' THEN 'Safety'
+        WHEN 'Food Safety' THEN 'Safety'
         WHEN 'Production' THEN 'Production'
         ELSE 'Production'
       END
@@ -1510,25 +1510,26 @@ async function initDb() {
     WHERE NOT EXISTS (SELECT 1 FROM user_departments ud WHERE ud.user_id = u.id)
   `);
 
-  // Rename the Safety department to "Food Safety" (2026-12-30). Updates every
-  // place a department name is stored so existing records keep matching the
-  // renamed lists. Safe to run on every startup: once nothing says 'Safety'
-  // it changes nothing. The Resources category key stays 'safety' (only its
-  // label changed), so resource URLs and stored categories are untouched.
+  // Department name: "Safety" (2026-12-30). It was briefly renamed to
+  // "Food Safety" and then reverted the same day. This puts back "Safety"
+  // on any record the rename touched. Safe to run on every startup: once
+  // nothing says 'Food Safety' in these columns it changes nothing.
+  // (The SLT action/decision lists have their own, unrelated "Food Safety"
+  // option in other tables; those are not touched.)
   for (const sql of [
-    "UPDATE users SET department = 'Food Safety' WHERE department = 'Safety'",
-    "UPDATE user_departments SET department = 'Food Safety' WHERE department = 'Safety' AND NOT EXISTS (SELECT 1 FROM user_departments x WHERE x.user_id = user_departments.user_id AND x.department = 'Food Safety')",
-    "DELETE FROM user_departments WHERE department = 'Safety'",
-    "UPDATE courses SET department = 'Food Safety' WHERE department = 'Safety'",
-    "UPDATE department_training_templates SET department = 'Food Safety' WHERE department = 'Safety'",
-    "UPDATE hr_newsfeed SET department = 'Food Safety' WHERE department = 'Safety'",
-    "UPDATE facility_upcoming SET posted_by = 'Food Safety' WHERE posted_by = 'Safety'",
+    "UPDATE users SET department = 'Safety' WHERE department = 'Food Safety'",
+    "UPDATE user_departments SET department = 'Safety' WHERE department = 'Food Safety' AND NOT EXISTS (SELECT 1 FROM user_departments x WHERE x.user_id = user_departments.user_id AND x.department = 'Safety')",
+    "DELETE FROM user_departments WHERE department = 'Food Safety'",
+    "UPDATE courses SET department = 'Safety' WHERE department = 'Food Safety'",
+    "UPDATE department_training_templates SET department = 'Safety' WHERE department = 'Food Safety'",
+    "UPDATE hr_newsfeed SET department = 'Safety' WHERE department = 'Food Safety'",
+    "UPDATE facility_upcoming SET posted_by = 'Safety' WHERE posted_by = 'Food Safety'",
   ]) {
     try {
       rawDb.exec(sql);
     } catch (e) {
       // A table that doesn't exist yet on this database just has nothing to rename.
-      if (!/no such table/i.test(e.message || "")) console.error("[sqlite] Food Safety rename:", e.message);
+      if (!/no such table/i.test(e.message || "")) console.error("[sqlite] Safety department revert:", e.message);
     }
   }
 
