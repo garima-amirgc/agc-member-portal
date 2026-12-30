@@ -5,7 +5,7 @@ import { resolvePublicMediaUrl } from "../utils/mediaUrl";
 const FACILITIES = ["AGC", "AQM", "SCF", "ASP"];
 const DEPARTMENTS = [
   "HR", "Social Committee", "IT", "Finance",
-  "Safety", "Production", "FSQA", "Management", "Other",
+  "Food Safety", "Production", "FSQA", "Management", "Other",
 ];
 const UPLOAD_TIMEOUT_MS = 3 * 60 * 1000;
 

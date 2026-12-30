@@ -9,7 +9,7 @@ const router = express.Router();
 
 const VALID_FACILITIES = ["AGC", "AQM", "SCF", "ASP"];
 const VALID_DEPARTMENTS = [
-  "HR", "Social Committee", "IT", "Finance", "Safety",
+  "HR", "Social Committee", "IT", "Finance", "Food Safety",
   "Production", "FSQA", "Management", "Other",
 ];
 

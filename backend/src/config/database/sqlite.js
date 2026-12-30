@@ -1501,13 +1501,36 @@ async function initDb() {
         WHEN 'Finance' THEN 'Finance'
         WHEN 'Sales' THEN 'Sales'
         WHEN 'Purchase' THEN 'Purchase'
-        WHEN 'Safety' THEN 'Safety'
+        WHEN 'Safety' THEN 'Food Safety'
+        WHEN 'Food Safety' THEN 'Food Safety'
         WHEN 'Production' THEN 'Production'
         ELSE 'Production'
       END
     FROM users u
     WHERE NOT EXISTS (SELECT 1 FROM user_departments ud WHERE ud.user_id = u.id)
   `);
+
+  // Rename the Safety department to "Food Safety" (2026-12-30). Updates every
+  // place a department name is stored so existing records keep matching the
+  // renamed lists. Safe to run on every startup: once nothing says 'Safety'
+  // it changes nothing. The Resources category key stays 'safety' (only its
+  // label changed), so resource URLs and stored categories are untouched.
+  for (const sql of [
+    "UPDATE users SET department = 'Food Safety' WHERE department = 'Safety'",
+    "UPDATE user_departments SET department = 'Food Safety' WHERE department = 'Safety' AND NOT EXISTS (SELECT 1 FROM user_departments x WHERE x.user_id = user_departments.user_id AND x.department = 'Food Safety')",
+    "DELETE FROM user_departments WHERE department = 'Safety'",
+    "UPDATE courses SET department = 'Food Safety' WHERE department = 'Safety'",
+    "UPDATE department_training_templates SET department = 'Food Safety' WHERE department = 'Safety'",
+    "UPDATE hr_newsfeed SET department = 'Food Safety' WHERE department = 'Safety'",
+    "UPDATE facility_upcoming SET posted_by = 'Food Safety' WHERE posted_by = 'Safety'",
+  ]) {
+    try {
+      rawDb.exec(sql);
+    } catch (e) {
+      // A table that doesn't exist yet on this database just has nothing to rename.
+      if (!/no such table/i.test(e.message || "")) console.error("[sqlite] Food Safety rename:", e.message);
+    }
+  }
 
   try {
     const cntRow = await db.prepare("SELECT COUNT(*) AS c FROM engagement_calendar").get();

@@ -2,7 +2,7 @@ export const CATEGORIES = [
   { key: "finance", label: "Finance" },
   { key: "sales", label: "Sales" },
   { key: "hr", label: "HR" },
-  { key: "safety", label: "Safety" },
+  { key: "safety", label: "Food Safety" },
   { key: "production", label: "Production" },
   { key: "it", label: "IT" },
   { key: "fsqa", label: "FSQA" },

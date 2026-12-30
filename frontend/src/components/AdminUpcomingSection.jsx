@@ -5,7 +5,7 @@ import { resolvePublicMediaUrl } from "../utils/mediaUrl";
 
 const FACILITIES = ["AGC", "AQM", "SCF", "ASP"];
 const UPLOAD_IMAGE_TIMEOUT_MS = 3 * 60 * 1000;
-const POSTED_BY_OPTIONS = ["HR", "Social Committee", "IT", "Finance", "Safety", "Production", "FSQA", "Management", "Other"];
+const POSTED_BY_OPTIONS = ["HR", "Social Committee", "IT", "Finance", "Food Safety", "Production", "FSQA", "Management", "Other"];
 
 const fieldLabelClass =
   "mb-1.5 block text-xs font-medium text-slate-600 dark:text-slate-400 max-xl:text-[0.7rem]";

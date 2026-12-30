@@ -95,8 +95,8 @@ const RESOURCE_CARDS = [
   },
   {
     key: "safety",
-    title: "Safety",
-    desc: "Compliance, procedures, and safety training aids.",
+    title: "Food Safety",
+    desc: "Compliance, procedures, and food safety training aids.",
     icon: "safety",
   },
   {
