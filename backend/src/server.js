@@ -103,6 +103,8 @@ async function start() {
   const sltCalendar = require("./services/sltCalendar.service");
   await sltCalendar.backfillTextDateRangeDates(); // one-time (idempotent) fix for text-range events with no computable start/end date
   sltCalendar.startCalendarDigestScheduler(); // start background Master Calendar subscription-email scheduler
+  const npdDeadlineReminders = require("./services/npdDeadlineReminders.service");
+  npdDeadlineReminders.startDeadlineReminderScheduler(); // start background Gate 2/Gate 3 task deadline reminder scheduler (email + dashboard)
   const { authRequired } = require("./middleware/auth");
   const leaveSvc = require("./services/leaveRequests.service");
   const managerTeamSvc = require("./services/managerTeam.service");

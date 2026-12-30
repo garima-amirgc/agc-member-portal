@@ -741,6 +741,9 @@ async function deleteTaskLibraryItem({ id }) {
 
 module.exports = {
   STATUS_OVERRIDES,
+  todayDateString,
+  diffDays,
+  computeDerivedFields,
   getGate3Status,
   createGate3CustomTask,
   createGate3TasksFromLibrary,
