@@ -273,11 +273,15 @@ function ListFilters({ search, onSearch, searchPlaceholder, selects, shown, tota
         <span className="ml-auto text-[11px] text-slate-500 dark:text-slate-400">
           {active ? `Showing ${shown} of ${total}` : `${total} total`}
         </span>
-        {active ? (
-          <button type="button" onClick={onClear} className="text-[11px] font-semibold text-brand-blue underline dark:text-brand-green">
-            Clear
-          </button>
-        ) : null}
+        {/* Always visible so it's easy to find; greyed out when nothing is filtered. */}
+        <button
+          type="button"
+          onClick={onClear}
+          disabled={!active}
+          className="rounded border border-slate-300 px-2.5 py-1 text-[11px] font-semibold text-brand-blue hover:bg-brand-blue-soft disabled:cursor-default disabled:text-slate-400 disabled:hover:bg-transparent dark:border-slate-600 dark:text-brand-green dark:disabled:text-slate-500"
+        >
+          Clear all filters
+        </button>
       </div>
     </div>
   );
