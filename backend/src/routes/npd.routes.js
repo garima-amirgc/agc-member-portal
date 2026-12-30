@@ -6,6 +6,8 @@ const { ADMIN_GRANT_KEYS } = require("../config/adminGrants");
 const npd = require("../services/npdWorkflow.service");
 const gate2 = require("../services/npdGate2.service");
 const gate3 = require("../services/npdGate3.service");
+const deadlineReminders = require("../services/npdDeadlineReminders.service");
+const execDashboard = require("../services/npdExecDashboard.service");
 
 const router = express.Router();
 
@@ -98,6 +100,19 @@ router.get("/my-pending-decisions", async (req, res) => {
     res.json(await npd.listMyPendingDecisions(req.user));
   } catch (e) {
     handleError(res, e, "Could not load pending decisions.");
+  }
+});
+
+// Deadline reminders (2026-12-15) — "it's getting close"/"it's getting
+// delayed" dashboard panel data for the signed-in user's own Gate 2 + Gate 3
+// tasks. Recomputed live on every call (see
+// npdDeadlineReminders.service.js's listMyDeadlineTasks) — not just a read
+// of whatever emails have already gone out.
+router.get("/my-task-deadlines", async (req, res) => {
+  try {
+    res.json(await deadlineReminders.listMyDeadlineTasks(req.user.id));
+  } catch (e) {
+    handleError(res, e, "Could not load your task deadlines.");
   }
 });
 
@@ -333,6 +348,27 @@ router.delete("/requests/:id/gate2/tasks/:taskId/attachments/:attachmentId", asy
   }
 });
 
+// Cost analysis (T-003) approval (2026-12-30) — approve or reject a cost
+// analysis that's waiting for a decision. See decideCostAnalysis in
+// npdGate2.service.js for who can decide and what each outcome does.
+router.post("/requests/:id/gate2/tasks/:taskId/cost-approval", async (req, res) => {
+  try {
+    const id = Number(req.params.id);
+    const taskId = Number(req.params.taskId);
+    if (!Number.isInteger(id) || id < 1 || !Number.isInteger(taskId) || taskId < 1) return res.status(400).json({ message: "Invalid id." });
+    const result = await gate2.decideCostAnalysis({
+      requestId: id,
+      taskId,
+      user: req.user,
+      decision: req.body?.decision,
+      comment: req.body?.comment,
+    });
+    res.json(result);
+  } catch (e) {
+    handleError(res, e, "Could not record that cost analysis decision.");
+  }
+});
+
 router.post("/requests/:id/gate2/submit-for-review", async (req, res) => {
   try {
     const id = Number(req.params.id);
@@ -372,6 +408,25 @@ router.get("/gate2/assignable-users", async (_req, res) => {
     res.json(await gate2.listAssignableUsers());
   } catch (e) {
     handleError(res, e, "Could not load users.");
+  }
+});
+
+// Cost analysis approval dashboard queries (2026-12-30) — the portal side of
+// the approval emails: what's waiting for this user's approval, and (for a
+// task Owner) what's been sent back to them for revision.
+router.get("/gate2/my-pending-cost-approvals", async (req, res) => {
+  try {
+    res.json(await gate2.listMyPendingCostApprovals(req.user));
+  } catch (e) {
+    handleError(res, e, "Could not load cost analyses waiting for your approval.");
+  }
+});
+
+router.get("/gate2/my-returned-cost-analyses", async (req, res) => {
+  try {
+    res.json(await gate2.listMyReturnedCostAnalyses(req.user));
+  } catch (e) {
+    handleError(res, e, "Could not load cost analyses sent back to you.");
   }
 });
 
@@ -693,6 +748,77 @@ router.delete("/admin/gate2-admins/:userId", requireAdminGrant(ADMIN_GRANT_KEYS.
     res.json(await gate2.removeGate2Admin(req.params.userId));
   } catch (e) {
     handleError(res, e, "Could not remove that Gate 2 Admin.");
+  }
+});
+
+// ─── Executive Dashboard (2026-12-30) ───────────────────────────────────────
+// Leadership view of the whole pipeline. Visible to NPD admins, the SLT
+// approver roster, and anyone added on the NPD Administration page.
+
+router.get("/exec-dashboard/can-view", async (req, res) => {
+  try {
+    res.json({ allowed: await execDashboard.canViewExecDashboard(req.user) });
+  } catch (e) {
+    handleError(res, e, "Could not check Executive Dashboard access.");
+  }
+});
+
+router.get("/exec-dashboard/summary", async (req, res) => {
+  try {
+    res.json(await execDashboard.getExecSummary(req.user));
+  } catch (e) {
+    handleError(res, e, "Could not load the Executive Dashboard.");
+  }
+});
+
+router.get("/admin/exec-dashboard-users", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (_req, res) => {
+  try {
+    res.json(await execDashboard.listExecDashboardUsers());
+  } catch (e) {
+    handleError(res, e, "Could not load the Executive Dashboard viewer list.");
+  }
+});
+
+router.post("/admin/exec-dashboard-users", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (req, res) => {
+  try {
+    res.json(await execDashboard.addExecDashboardUser(req.body?.user_id));
+  } catch (e) {
+    handleError(res, e, "Could not add that viewer.");
+  }
+});
+
+router.delete("/admin/exec-dashboard-users/:userId", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (req, res) => {
+  try {
+    res.json(await execDashboard.removeExecDashboardUser(req.params.userId));
+  } catch (e) {
+    handleError(res, e, "Could not remove that viewer.");
+  }
+});
+
+// ─── Cost analysis approvers (2026-12-30) ───────────────────────────────────
+// Who approves the Gate 2 cost analysis (T-003) on every request.
+
+router.get("/admin/gate2-cost-approvers", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (_req, res) => {
+  try {
+    res.json(await gate2.listCostApprovers());
+  } catch (e) {
+    handleError(res, e, "Could not load the cost analysis approvers.");
+  }
+});
+
+router.post("/admin/gate2-cost-approvers", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (req, res) => {
+  try {
+    res.json(await gate2.addCostApprover(req.body?.user_id));
+  } catch (e) {
+    handleError(res, e, "Could not add that cost analysis approver.");
+  }
+});
+
+router.delete("/admin/gate2-cost-approvers/:userId", requireAdminGrant(ADMIN_GRANT_KEYS.NPD), async (req, res) => {
+  try {
+    res.json(await gate2.removeCostApprover(req.params.userId));
+  } catch (e) {
+    handleError(res, e, "Could not remove that cost analysis approver.");
   }
 });
 

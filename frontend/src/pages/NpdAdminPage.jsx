@@ -14,6 +14,10 @@ export default function NpdAdminPage() {
   const [pmUsers, setPmUsers] = useState([]);
   const [gate1Admins, setGate1Admins] = useState([]);
   const [gate2Admins, setGate2Admins] = useState([]);
+  const [costApprovers, setCostApprovers] = useState([]);
+  const [execViewers, setExecViewers] = useState([]);
+  const [addExecViewerId, setAddExecViewerId] = useState("");
+  const [addCostApproverId, setAddCostApproverId] = useState("");
   const [gate3Admins, setGate3Admins] = useState([]);
   const [taskLibrary, setTaskLibrary] = useState([]);
   const [ownerOptions, setOwnerOptions] = useState([]);
@@ -63,6 +67,67 @@ export default function NpdAdminPage() {
   useEffect(() => {
     void load();
   }, []);
+
+  // Cost analysis approvers (2026-12-30) — loaded on their own so a failure
+  // here never blocks the rest of the admin page.
+  useEffect(() => {
+    api
+      .get("/npd/admin/gate2-cost-approvers")
+      .then(({ data }) => setCostApprovers(Array.isArray(data) ? data : []))
+      .catch(() => setCostApprovers([]));
+  }, []);
+
+  // Executive Dashboard extra viewers (2026-12-30).
+  useEffect(() => {
+    api
+      .get("/npd/admin/exec-dashboard-users")
+      .then(({ data }) => setExecViewers(Array.isArray(data) ? data : []))
+      .catch(() => setExecViewers([]));
+  }, []);
+
+  const addExecViewer = async () => {
+    if (!addExecViewerId) return;
+    setError("");
+    try {
+      const { data } = await api.post("/npd/admin/exec-dashboard-users", { user_id: Number(addExecViewerId) });
+      setExecViewers(data);
+      setAddExecViewerId("");
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not add that viewer."));
+    }
+  };
+
+  const removeExecViewer = async (userId) => {
+    setError("");
+    try {
+      const { data } = await api.delete(`/npd/admin/exec-dashboard-users/${userId}`);
+      setExecViewers(data);
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not remove that viewer."));
+    }
+  };
+
+  const addCostApprover = async () => {
+    if (!addCostApproverId) return;
+    setError("");
+    try {
+      const { data } = await api.post("/npd/admin/gate2-cost-approvers", { user_id: Number(addCostApproverId) });
+      setCostApprovers(data);
+      setAddCostApproverId("");
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not add that cost analysis approver."));
+    }
+  };
+
+  const removeCostApprover = async (userId) => {
+    setError("");
+    try {
+      const { data } = await api.delete(`/npd/admin/gate2-cost-approvers/${userId}`);
+      setCostApprovers(data);
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not remove that cost analysis approver."));
+    }
+  };
 
   const grantAccess = async () => {
     if (!addAccessUserId) return;
@@ -425,6 +490,109 @@ export default function NpdAdminPage() {
                       className="rounded border border-red-300 px-2 py-1 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:text-red-300"
                     >
                       Revoke
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="card p-4 sm:p-6">
+            <h2 className="mb-1 text-lg font-semibold text-[#000000] dark:text-white">Who can see the Executive Dashboard</h2>
+            <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+              The Executive Dashboard is a tab on the New Product Development page with pipeline charts and stats for
+              leadership. NPD admins and everyone on the SLT approver list below can always see it. Add anyone else
+              here. They also need access to New Product Development (the first list on this page).
+            </p>
+            <div className="mb-3 flex flex-wrap gap-2">
+              <select className={FIELD} value={addExecViewerId} onChange={(e) => setAddExecViewerId(e.target.value)}>
+                <option value="">Select a user to give dashboard access…</option>
+                {users
+                  .filter((u) => !execViewers.some((a) => a.user_id === u.id))
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.email})
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                onClick={addExecViewer}
+                disabled={!addExecViewerId}
+                className="rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
+              >
+                Add viewer
+              </button>
+            </div>
+            {execViewers.length === 0 ? (
+              <p className="text-sm italic text-slate-500 dark:text-slate-400">
+                Nobody extra yet — only NPD admins and the SLT approver list can see the dashboard.
+              </p>
+            ) : (
+              <ul className="space-y-1">
+                {execViewers.map((u) => (
+                  <li key={u.user_id} className="flex items-center justify-between rounded border border-slate-200 px-3 py-2 text-sm dark:border-slate-800">
+                    <span>
+                      {u.name} <span className="text-slate-500 dark:text-slate-400">({u.email})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeExecViewer(u.user_id)}
+                      className="rounded border border-red-300 px-2 py-1 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:text-red-300"
+                    >
+                      Remove
+                    </button>
+                  </li>
+                ))}
+              </ul>
+            )}
+          </section>
+
+          <section className="card p-4 sm:p-6">
+            <h2 className="mb-1 text-lg font-semibold text-[#000000] dark:text-white">Who is notified to approve the cost analysis (Gate 2, T-003)</h2>
+            <p className="mb-3 text-sm text-slate-500 dark:text-slate-400">
+              When the cost analysis document is uploaded to T-003 on any request, everyone listed here gets an email
+              and sees it on their NPD dashboard. Any one of them can approve (T-003 is marked Completed and the
+              project moves on) or reject with a reason (T-003 reopens so its owner can upload a revised document).
+              Each email sent is recorded on the T-003 task. With nobody listed, T-003 has no approval step.
+            </p>
+            <div className="mb-3 flex flex-wrap gap-2">
+              <select className={FIELD} value={addCostApproverId} onChange={(e) => setAddCostApproverId(e.target.value)}>
+                <option value="">Select a user to notify for cost analysis approval…</option>
+                {users
+                  .filter((u) => !costApprovers.some((a) => a.user_id === u.id))
+                  .map((u) => (
+                    <option key={u.id} value={u.id}>
+                      {u.name} ({u.email})
+                    </option>
+                  ))}
+              </select>
+              <button
+                type="button"
+                onClick={addCostApprover}
+                disabled={!addCostApproverId}
+                className="rounded bg-[#0B3EAF] px-4 py-2 text-sm font-semibold text-white hover:opacity-90 disabled:opacity-60"
+              >
+                Add approver
+              </button>
+            </div>
+            {costApprovers.length === 0 ? (
+              <p className="text-sm italic text-slate-500 dark:text-slate-400">
+                No cost analysis approvers yet — T-003 works like any other task until someone is added here.
+              </p>
+            ) : (
+              <ul className="space-y-1">
+                {costApprovers.map((u) => (
+                  <li key={u.user_id} className="flex items-center justify-between rounded border border-slate-200 px-3 py-2 text-sm dark:border-slate-800">
+                    <span>
+                      {u.name} <span className="text-slate-500 dark:text-slate-400">({u.email})</span>
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => removeCostApprover(u.user_id)}
+                      className="rounded border border-red-300 px-2 py-1 text-xs font-semibold text-red-700 dark:border-red-900/60 dark:text-red-300"
+                    >
+                      Remove
                     </button>
                   </li>
                 ))}

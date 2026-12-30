@@ -1,13 +1,19 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { NPD_SCORECARD_METRIC_DEFS, NPD_CHANNEL_OPTIONS, NPD_PLANT_OPTIONS } from "../../constants/npd";
 import { previewScorecard, npdPriorityBadgeClass } from "../../utils/npdScoring";
+import { NpdInfoTip } from "./npdUi";
+
+export const NPD_SUBMIT_DATE_HELP = "The date on which the request was submitted by the salesperson.";
+export const NPD_ECONOMICS_HELP = "Customer-provided estimates, subject to change.";
+export const NPD_PLANT_HELP = "Pick any number of plants, add a custom one, or leave empty.";
+export const NPD_REQUESTED_LAUNCH_DATE_HELP = "The date by which the customer would like the product to be launched.";
 
 const FIELD = "rounded border border-slate-300 px-3 py-2 text-sm dark:border-slate-700 dark:bg-slate-900";
 const LABEL = "mb-1 block text-xs font-medium text-slate-600 dark:text-slate-400";
 
 // The Gate 1 — Launch Scorecard form. Field set and order mirror the source
 // "New Product Launch Scorecard" workbook's own columns (Product/SKU,
-// Customer, Channel, Plant, Start Date, Target Launch Date, then economics,
+// Customer, Channel, Plant, Submit Date (stored as start_date), Requested Launch Date, then economics,
 // auto/manual scores, and commercial detail). Shared by NpdNewRequestPage
 // (create) and NpdRequestDetailPage (edit) so the one real implementation —
 // and the live weighted-score preview — only exists in one place.
@@ -69,15 +75,24 @@ export default function NpdScorecardForm({ form, onChange, submitting = false, p
           </select>
         </div>
         <div>
-          <label className={LABEL}>Plant</label>
+          <label className={LABEL}>
+            Plant
+            <NpdInfoTip text={NPD_PLANT_HELP} />
+          </label>
           <NpdPlantField value={form.plant} onChange={(v) => onChange("plant", v)} disabled={submitting} />
         </div>
         <div>
-          <label className={LABEL}>Start date</label>
+          <label className={LABEL}>
+            Submit Date
+            <NpdInfoTip text={NPD_SUBMIT_DATE_HELP} />
+          </label>
           <input type="date" className={`${FIELD} w-full`} value={form.start_date} onChange={update("start_date")} disabled={submitting} />
         </div>
         <div>
-          <label className={LABEL}>Target launch date</label>
+          <label className={LABEL}>
+            Requested Launch Date
+            <NpdInfoTip text={NPD_REQUESTED_LAUNCH_DATE_HELP} />
+          </label>
           <input
             type="date"
             className={`${FIELD} w-full`}
@@ -88,7 +103,10 @@ export default function NpdScorecardForm({ form, onChange, submitting = false, p
         </div>
       </div>
 
-      <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">Economics (auto-scored)</h3>
+      <h3 className="mb-2 text-xs font-bold uppercase tracking-wide text-slate-500 dark:text-slate-400">
+        Economics (auto-scored)
+        <NpdInfoTip text={NPD_ECONOMICS_HELP} />
+      </h3>
       <div className="mb-4 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
         <div>
           <label className={LABEL}>Annual Volume (kg)</label>
@@ -379,9 +397,6 @@ function NpdPlantField({ value, onChange, disabled }) {
         </div>
       ) : null}
 
-      <p className="mt-1.5 text-[11px] text-slate-500 dark:text-slate-400">
-        Pick any number of plants, add a custom one, or leave empty.
-      </p>
     </div>
   );
 }

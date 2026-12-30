@@ -126,3 +126,29 @@ export function NpdChevron({ open }) {
     </svg>
   );
 }
+
+// ── Info tooltip ("?" icon) ────────────────────────────────────────────────
+// Small question-mark icon placed next to a field label. Hovering (or
+// keyboard-focusing) it shows a short explanation of what the field means.
+export function NpdInfoTip({ text, className = "" }) {
+  if (!text) return null;
+  return (
+    <span className={`group relative ml-1 inline-flex align-middle ${className}`}>
+      <button
+        type="button"
+        tabIndex={0}
+        aria-label={text}
+        className="flex h-4 w-4 cursor-help items-center justify-center rounded-full border border-slate-400 text-[10px] font-bold leading-none text-slate-500 transition hover:border-[#0B3EAF] hover:text-[#0B3EAF] focus:outline-none focus-visible:ring-2 focus-visible:ring-[#0B3EAF]/40 dark:border-slate-500 dark:text-slate-400 dark:hover:border-[#A7D344] dark:hover:text-[#A7D344]"
+      >
+        ?
+      </button>
+      <span
+        role="tooltip"
+        className="pointer-events-none invisible absolute bottom-full left-1/2 z-50 mb-2 w-56 -translate-x-1/2 rounded-md bg-slate-900 px-3 py-2 text-xs font-normal normal-case leading-snug tracking-normal text-white opacity-0 shadow-lg transition-opacity duration-150 group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100 dark:bg-slate-700"
+      >
+        {text}
+        <span className="absolute left-1/2 top-full -translate-x-1/2 border-4 border-transparent border-t-slate-900 dark:border-t-slate-700" />
+      </span>
+    </span>
+  );
+}

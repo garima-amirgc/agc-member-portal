@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { Link } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import PageHeader from "../components/PageHeader";
 import { PAGE_SHELL } from "../constants/pageLayout";
 import api from "../services/api";
@@ -9,6 +9,7 @@ import { hasAdminGrant } from "../utils/adminAccess";
 import { ADMIN_GRANT_KEYS } from "../constants/adminGrants";
 import NpdRequestBoardTable from "../components/npd/NpdRequestBoardTable";
 import { NpdStatTile } from "../components/npd/npdUi";
+import NpdExecDashboard from "../components/npd/NpdExecDashboard";
 
 // Every Gate 1 field is optional now, Product/Customer included — this
 // builds the "Product — Customer" label used below so a request with one or
@@ -120,6 +121,106 @@ function ReadyTasksPanel({ tasks }) {
   );
 }
 
+// Cost analysis (T-003) approval panels (2026-12-30) — the portal side of the
+// approval emails. "Waiting for my approval" lists cost analyses sent to this
+// user as a Cost analysis approver; "Sent back to me" lists the ones this
+// user owns that an approver rejected, with the reason, until a revised
+// document is uploaded.
+function CostAnalysisPanel({ items, title, showReason }) {
+  if (items.length === 0) return null;
+  return (
+    <section className="card border-2 border-[#0B3EAF]/30 p-4 sm:p-6 dark:border-[#A7D344]/30">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-base font-semibold text-[#000000] dark:text-white">{title}</h2>
+        <span className="rounded-full bg-[#E02B20] px-2.5 py-0.5 text-xs font-bold text-white">{items.length}</span>
+      </div>
+      <ul className="space-y-2">
+        {items.map((t) => (
+          <li key={t.id}>
+            <Link
+              to={`/npd/requests/${t.request_id}`}
+              className="block rounded border border-slate-200 p-3 text-sm hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <span>
+                  <span className="font-mono text-xs font-semibold text-[#0B3EAF] dark:text-[#A7D344]">{t.task_code}</span> Cost analysis
+                  {!showReason && t.requested_by_name ? <span className="text-slate-500 dark:text-slate-400"> · sent by {t.requested_by_name}</span> : null}
+                </span>
+                <span className="text-xs text-slate-500 dark:text-slate-400">
+                  {t.request_number} · {npdIdentityLabel(t.product_name, t.customer_name)}
+                </span>
+              </div>
+              {showReason && t.approval_comment ? (
+                <p className="mt-1 text-xs text-red-700 dark:text-red-300">
+                  {t.decided_by_name ? `${t.decided_by_name}: ` : ""}
+                  {t.approval_comment}
+                </p>
+              ) : null}
+            </Link>
+          </li>
+        ))}
+      </ul>
+    </section>
+  );
+}
+
+// Deadline reminders (2026-12-15) — "if the planned end date...get closer
+// can we send a notification...or if it gets delayed then can remind
+// them...email and in dashboard as well". Same shape of section as
+// ReadyTasksPanel above, but split into two badges (overdue in red, due
+// soon in amber) since both can be true for different tasks at once. Pulls
+// from /npd/my-task-deadlines, which covers both Gate 2 and Gate 3 tasks
+// assigned to the signed-in user.
+function DeadlineTasksPanel({ overdue, dueSoon }) {
+  if (overdue.length === 0 && dueSoon.length === 0) return null;
+
+  const Row = ({ t, badge, badgeClass }) => (
+    <li>
+      <Link
+        to={`/npd/requests/${t.requestId}`}
+        className="flex flex-wrap items-center justify-between gap-2 rounded border border-slate-200 p-3 text-sm hover:bg-slate-50 dark:border-slate-800 dark:hover:bg-slate-900"
+      >
+        <span>
+          <span className={`mr-2 rounded px-1.5 py-0.5 text-[10px] font-bold uppercase tracking-wide ${badgeClass}`}>{badge}</span>
+          {t.taskLabel}
+        </span>
+        <span className="text-xs text-slate-500 dark:text-slate-400">
+          {t.requestNumber} · {npdIdentityLabel(t.productName, t.customerName)} · {t.gateLabel}
+        </span>
+      </Link>
+    </li>
+  );
+
+  return (
+    <section className="card border-2 border-[#0B3EAF]/30 p-4 sm:p-6 dark:border-[#A7D344]/30">
+      <div className="mb-3 flex items-center justify-between">
+        <h2 className="text-base font-semibold text-[#000000] dark:text-white">Your task deadlines</h2>
+        <span className="rounded-full bg-[#E02B20] px-2.5 py-0.5 text-xs font-bold text-white">
+          {overdue.length + dueSoon.length}
+        </span>
+      </div>
+      <ul className="space-y-2">
+        {overdue.map((t) => (
+          <Row
+            key={`overdue-${t.gate}-${t.requestId}-${t.taskLabel}`}
+            t={t}
+            badge={`Overdue ${t.daysOverdue}d`}
+            badgeClass="bg-red-100 text-red-700 dark:bg-red-950 dark:text-red-300"
+          />
+        ))}
+        {dueSoon.map((t) => (
+          <Row
+            key={`duesoon-${t.gate}-${t.requestId}-${t.taskLabel}`}
+            t={t}
+            badge={t.daysUntilDue <= 0 ? "Due today" : `Due in ${t.daysUntilDue}d`}
+            badgeClass="bg-amber-100 text-amber-700 dark:bg-amber-950 dark:text-amber-300"
+          />
+        ))}
+      </ul>
+    </section>
+  );
+}
+
 export default function NpdDashboardPage() {
   const { user } = useAuth();
   const isAdmin = hasAdminGrant(user, ADMIN_GRANT_KEYS.NPD);
@@ -129,9 +230,25 @@ export default function NpdDashboardPage() {
   const [pending, setPending] = useState([]);
   const [pendingGate2, setPendingGate2] = useState([]);
   const [readyTasks, setReadyTasks] = useState([]);
+  const [pendingCostApprovals, setPendingCostApprovals] = useState([]);
+  const [returnedCostAnalyses, setReturnedCostAnalyses] = useState([]);
+  const [deadlineTasks, setDeadlineTasks] = useState({ overdue: [], dueSoon: [] });
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [deletingId, setDeletingId] = useState(null);
+  // Executive Dashboard tab (2026-12-30) — shown only to people allowed to
+  // see it (NPD admins, the SLT approver list, and anyone added on the NPD
+  // Administration page). ?view=executive keeps the tab on refresh and makes
+  // it linkable.
+  const [searchParams, setSearchParams] = useSearchParams();
+  const [canViewExec, setCanViewExec] = useState(false);
+  const view = canViewExec && searchParams.get("view") === "executive" ? "executive" : "board";
+  const setView = (v) => {
+    const next = new URLSearchParams(searchParams);
+    if (v === "executive") next.set("view", "executive");
+    else next.delete("view");
+    setSearchParams(next, { replace: true });
+  };
 
   const load = async () => {
     setLoading(true);
@@ -181,12 +298,47 @@ export default function NpdDashboardPage() {
     }
   };
 
+  const loadCostAnalyses = async () => {
+    try {
+      const [pendingRes, returnedRes] = await Promise.all([
+        api.get("/npd/gate2/my-pending-cost-approvals"),
+        api.get("/npd/gate2/my-returned-cost-analyses"),
+      ]);
+      setPendingCostApprovals(Array.isArray(pendingRes.data) ? pendingRes.data : []);
+      setReturnedCostAnalyses(Array.isArray(returnedRes.data) ? returnedRes.data : []);
+    } catch {
+      setPendingCostApprovals([]);
+      setReturnedCostAnalyses([]);
+    }
+  };
+
+  const loadDeadlineTasks = async () => {
+    try {
+      const { data } = await api.get("/npd/my-task-deadlines");
+      setDeadlineTasks({
+        overdue: Array.isArray(data?.overdue) ? data.overdue : [],
+        dueSoon: Array.isArray(data?.dueSoon) ? data.dueSoon : [],
+      });
+    } catch {
+      setDeadlineTasks({ overdue: [], dueSoon: [] });
+    }
+  };
+
+  useEffect(() => {
+    api
+      .get("/npd/exec-dashboard/can-view")
+      .then(({ data }) => setCanViewExec(!!data?.allowed))
+      .catch(() => setCanViewExec(false));
+  }, []);
+
   useEffect(() => {
     void load();
     void loadPendingPm();
     void loadPending();
     void loadPendingGate2();
     void loadReadyTasks();
+    void loadCostAnalyses();
+    void loadDeadlineTasks();
   }, []);
 
   useEffect(() => {
@@ -196,6 +348,7 @@ export default function NpdDashboardPage() {
       void loadPending();
       void loadPendingGate2();
       void loadReadyTasks();
+      void loadDeadlineTasks();
     };
     window.addEventListener("agc-npd-changed", onRefresh);
     return () => window.removeEventListener("agc-npd-changed", onRefresh);
@@ -242,6 +395,34 @@ export default function NpdDashboardPage() {
         </div>
       </div>
 
+      {canViewExec ? (
+        <div className="flex gap-1 border-b border-slate-200 dark:border-white/10" role="tablist" aria-label="New Product Development views">
+          {[
+            { key: "board", label: "Request Board" },
+            { key: "executive", label: "Executive Dashboard" },
+          ].map((t) => (
+            <button
+              key={t.key}
+              type="button"
+              role="tab"
+              aria-selected={view === t.key}
+              onClick={() => setView(t.key)}
+              className={`-mb-px border-b-2 px-4 py-2 text-sm font-semibold transition ${
+                view === t.key
+                  ? "border-[#0B3EAF] text-[#0B3EAF] dark:border-[#A7D344] dark:text-[#A7D344]"
+                  : "border-transparent text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-white"
+              }`}
+            >
+              {t.label}
+            </button>
+          ))}
+        </div>
+      ) : null}
+
+      {view === "executive" ? (
+        <NpdExecDashboard />
+      ) : (
+      <>
       {error ? (
         <div className="rounded-xl border-2 border-[#E02B20]/40 bg-red-50 px-4 py-3 text-sm font-medium text-[#E02B20] dark:bg-red-950/40 dark:text-red-300">
           {error}
@@ -254,7 +435,13 @@ export default function NpdDashboardPage() {
 
       <PendingDecisionsPanel pending={pendingGate2} title="Needs my Gate 2 decision" />
 
+      <CostAnalysisPanel items={pendingCostApprovals} title="Cost analysis waiting for my approval" />
+
+      <CostAnalysisPanel items={returnedCostAnalyses} title="Cost analysis sent back to me" showReason />
+
       <ReadyTasksPanel tasks={readyTasks} />
+
+      <DeadlineTasksPanel overdue={deadlineTasks.overdue} dueSoon={deadlineTasks.dueSoon} />
 
       <ScorecardKpis requests={requests} />
 
@@ -264,6 +451,8 @@ export default function NpdDashboardPage() {
         onDelete={deleteRequest}
         deletingId={deletingId}
       />
+      </>
+      )}
     </div>
   );
 }

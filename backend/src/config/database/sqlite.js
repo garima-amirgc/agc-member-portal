@@ -2143,6 +2143,52 @@ async function initDb() {
     rawDb.exec("ALTER TABLE npd_gate2_tasks ADD COLUMN assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL");
   } catch {}
 
+  // Gate 2 cost analysis (T-003) approval (2026-12-30). See the matching
+  // migration (same names, same rationale) in config/database/postgres.js.
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate2_cost_approvers (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_gate2_notification_log (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        request_id INTEGER REFERENCES npd_requests(id) ON DELETE CASCADE,
+        gate2_task_id INTEGER REFERENCES npd_gate2_tasks(id) ON DELETE CASCADE,
+        recipient_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+        recipient_name TEXT,
+        recipient_email TEXT,
+        kind TEXT NOT NULL,
+        channel TEXT NOT NULL DEFAULT 'email',
+        status TEXT NOT NULL,
+        detail TEXT,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    // Executive Dashboard extra viewers (2026-12-30) — see postgres.js.
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_exec_dashboard_users (
+        user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+        created_at TEXT DEFAULT CURRENT_TIMESTAMP
+      )`
+    );
+    console.log("[sqlite] npd_gate2_cost_approvers/npd_gate2_notification_log/npd_exec_dashboard_users: OK");
+  } catch (e) { console.error("[sqlite] npd_gate2_cost_approvers table:", e.message); }
+  for (const col of [
+    "approval_status TEXT",
+    "approval_requested_at TEXT",
+    "approval_requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "approval_decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "approval_decided_at TEXT",
+    "approval_comment TEXT",
+  ]) {
+    try {
+      rawDb.exec(`ALTER TABLE npd_gate2_tasks ADD COLUMN ${col}`);
+    } catch {}
+  }
+
   // Gate 2 per-task document uploads (2026-12-14) — "in the Gate 2 under
   // each task can you give an option to upload document in each task
   // whether it's an existing task or custom task and allow to upload in
@@ -2258,6 +2304,37 @@ async function initDb() {
   try {
     rawDb.exec("ALTER TABLE npd_gate3_tasks ADD COLUMN assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL");
   } catch {}
+
+  // Gate 2/Gate 3 task deadline reminders (2026-12-15) — "when project
+  // manager will assign the task...add planned start and end date...if the
+  // planned end date...get closer can we send a notification...or if it
+  // gets delayed...remind them...email and in dashboard as well". One row
+  // per (gate, task, reminder_type) tracks the last time that reminder was
+  // sent, so npdDeadlineReminders.service.js's scan never double-sends a
+  // "due_soon" reminder (sent at most once per task, ever) and never
+  // re-sends an "overdue" reminder more often than every 3 days (gated by
+  // comparing today's date against sent_at before re-sending). gate/task_id
+  // together identify the task row (gate 2 -> npd_gate2_tasks.id, gate 3 ->
+  // npd_gate3_tasks.id) — no FK, since the same column would need to point
+  // at either table; the reminder scan simply stops creating/refreshing
+  // rows for a task once it's deleted or completed, and an orphaned row
+  // left behind by a deleted task is harmless (never read again). See the
+  // matching migration (same name, same rationale) in
+  // config/database/postgres.js.
+  try {
+    rawDb.exec(
+      `CREATE TABLE IF NOT EXISTS npd_task_deadline_reminders (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        gate INTEGER NOT NULL CHECK(gate IN (2, 3)),
+        task_id INTEGER NOT NULL,
+        reminder_type TEXT NOT NULL CHECK(reminder_type IN ('due_soon', 'overdue')),
+        sent_at TEXT NOT NULL,
+        delay_days INTEGER,
+        UNIQUE(gate, task_id, reminder_type)
+      )`
+    );
+    console.log("[sqlite] npd_task_deadline_reminders: OK");
+  } catch (e) { console.error("[sqlite] npd_task_deadline_reminders table:", e.message); }
 
   // Master Calendar email subscription — one admin-configured row (always
   // id=1) controlling an automatic "send the whole calendar as an Excel

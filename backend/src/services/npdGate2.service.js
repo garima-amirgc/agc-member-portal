@@ -165,6 +165,128 @@ async function removeGate2Admin(userId) {
   return listGate2Admins();
 }
 
+// ─── Cost analysis (T-003) approval (2026-12-30) ────────────────────────────
+// Once the cost analysis document is uploaded, a notification goes to the
+// approvers (email and on the portal); once any one of them approves, the
+// project moves on to the next task, and if they reject, T-003 reopens so the
+// assigned person can work on it and upload a revised doc.
+//
+// - Who approves: a standing roster (npd_gate2_cost_approvers) managed under
+//   the access settings on the NPD Admin page — nobody is hardcoded. With
+//   nobody on the roster, T-003 behaves exactly as before (no approval step).
+// - Every email is recorded in npd_gate2_notification_log (who, when, and
+//   whether it actually went out) and shown on the task, so anyone can see
+//   that the notification was sent.
+// - Which task: the template's cost analysis task, T-003, on every request.
+// - Flow: uploading a document to T-003 sends it for approval
+//   (approval_status = 'pending') and locks the task (no status/progress
+//   change, no further upload or removal) until someone decides. Either
+//   approver can decide; the first decision wins.
+//     Approve -> task Completed at 100%, the usual "ready for you" sweep
+//                runs for whatever depends on it, owner emailed.
+//     Reject  -> reason required; task back to In Progress and unlocked,
+//                owner emailed with the reason. Uploading a revised document
+//                sends it for approval again.
+// - "On the portal": approvers see it under "Cost analysis waiting for my
+//   approval" on the NPD dashboard (plus the NPD sidebar badge); a rejected
+//   task shows under "Cost analysis sent back to me" for its owner. Both are
+//   stateless queries, same as the other "Needs my X" panels.
+const COST_ANALYSIS_TASK_CODE = "T-003";
+
+function isCostAnalysisTask(task) {
+  return !!task && String(task.task_code || "").trim().toUpperCase() === COST_ANALYSIS_TASK_CODE;
+}
+
+async function listCostApprovers() {
+  return db
+    .prepare("SELECT a.user_id, u.name, u.email FROM npd_gate2_cost_approvers a JOIN users u ON u.id = a.user_id ORDER BY u.name ASC")
+    .all();
+}
+
+async function addCostApprover(userId) {
+  const n = Number(userId);
+  if (!Number.isInteger(n) || n < 1) throw httpError(400, "Invalid user.");
+  const exists = await db.prepare("SELECT id FROM users WHERE id = ?").get(n);
+  if (!exists) throw httpError(400, "Invalid user.");
+  // Plain check-then-insert rather than INSERT OR IGNORE: the Postgres
+  // adapter only rewrites INSERT OR IGNORE for a fixed list of tables.
+  const already = await db.prepare("SELECT 1 FROM npd_gate2_cost_approvers WHERE user_id = ?").get(n);
+  if (!already) {
+    try {
+      // Explicit RETURNING user_id: the Postgres adapter otherwise appends
+      // "RETURNING id", and this table has no id column, so the insert failed.
+      const dbConfig = require("../config/db");
+      const sql = dbConfig.isPostgres
+        ? "INSERT INTO npd_gate2_cost_approvers (user_id) VALUES (?) RETURNING user_id"
+        : "INSERT INTO npd_gate2_cost_approvers (user_id) VALUES (?)";
+      await db.prepare(sql).run(n);
+    } catch (err) {
+      // Only ignore the error if the row is there anyway (added by someone
+      // else at the same moment); otherwise report it instead of failing silently.
+      const nowThere = await db.prepare("SELECT 1 FROM npd_gate2_cost_approvers WHERE user_id = ?").get(n);
+      if (!nowThere) throw err;
+    }
+  }
+  return listCostApprovers();
+}
+
+async function removeCostApprover(userId) {
+  await db.prepare("DELETE FROM npd_gate2_cost_approvers WHERE user_id = ?").run(Number(userId));
+  return listCostApprovers();
+}
+
+async function isCostApprover(user) {
+  if (!user) return false;
+  const row = await db.prepare("SELECT 1 FROM npd_gate2_cost_approvers WHERE user_id = ?").get(user.id);
+  return !!row;
+}
+
+// True when this task needs approval before it can be Completed — i.e. it's
+// T-003 and at least one approver is configured.
+async function costApprovalApplies(task) {
+  if (!isCostAnalysisTask(task)) return false;
+  const row = await db.prepare("SELECT COUNT(*) AS c FROM npd_gate2_cost_approvers").get();
+  return Number(row?.c) > 0;
+}
+
+// Sends one email and records the attempt, whatever the outcome, so the task
+// can show exactly who was notified and whether it went out.
+async function sendAndLogTaskEmail({ requestId, taskId, recipient, kind, send }) {
+  let status = "sent";
+  let detail = null;
+  if (!recipient?.email) {
+    status = "skipped";
+    detail = "No email address on this person's account.";
+  } else {
+    try {
+      const r = await send();
+      if (r?.skipped) {
+        status = "skipped";
+        detail = r.reason || "Email isn't set up on the server, so nothing was sent.";
+      }
+    } catch (err) {
+      status = "failed";
+      detail = String(err?.message || err).slice(0, 500);
+      console.error(`[npd] ${kind} email to ${recipient.email} failed:`, detail);
+    }
+  }
+  try {
+    await db
+      .prepare(
+        `INSERT INTO npd_gate2_notification_log
+           (request_id, gate2_task_id, recipient_user_id, recipient_name, recipient_email, kind, channel, status, detail, created_at)
+         VALUES (?, ?, ?, ?, ?, ?, 'email', ?, ?, ?)`
+      )
+      .run(requestId, taskId, recipient?.user_id ?? recipient?.id ?? null, recipient?.name || null, recipient?.email || null, kind, status, detail, new Date().toISOString());
+  } catch (err) {
+    console.error("[npd] could not record notification:", err?.message || err);
+  }
+}
+
+function costApprovalLockedMessage() {
+  return "This cost analysis is waiting for approval — it can't be changed until an approver approves or rejects it.";
+}
+
 function nextTaskCode(existingCodes) {
   let max = 0;
   for (const code of existingCodes) {
@@ -284,9 +406,11 @@ async function fetchRequestOrThrow(requestId) {
 async function loadTasksWithDependencies(requestId) {
   const tasks = await db
     .prepare(
-      `SELECT t.*, u.name AS assigned_user_name, u.email AS assigned_user_email
+      `SELECT t.*, u.name AS assigned_user_name, u.email AS assigned_user_email,
+              ud.name AS approval_decided_by_name
        FROM npd_gate2_tasks t
        LEFT JOIN users u ON u.id = t.assigned_user_id
+       LEFT JOIN users ud ON ud.id = t.approval_decided_by
        WHERE t.request_id = ? AND t.deleted_at IS NULL
        ORDER BY t.id ASC`
     )
@@ -330,6 +454,21 @@ async function loadTasksWithDependencies(requestId) {
     attachByTask.get(row.gate2_task_id).push(row);
   }
 
+  // Notification record (2026-12-30) — newest first, per task.
+  const notifRows = await db
+    .prepare(
+      `SELECT id, gate2_task_id, recipient_name, recipient_email, kind, channel, status, detail, created_at
+       FROM npd_gate2_notification_log
+       WHERE gate2_task_id IN (${placeholders})
+       ORDER BY created_at DESC, id DESC`
+    )
+    .all(...ids);
+  const notifByTask = new Map();
+  for (const row of notifRows) {
+    if (!notifByTask.has(row.gate2_task_id)) notifByTask.set(row.gate2_task_id, []);
+    notifByTask.get(row.gate2_task_id).push(row);
+  }
+
   return tasks.map((t) => {
     const depends_on = depsByTask.get(t.id) || [];
     return {
@@ -339,6 +478,7 @@ async function loadTasksWithDependencies(requestId) {
       depends_on,
       blocked_by_dependency: depends_on.some((d) => d.status !== "completed"),
       attachments: attachByTask.get(t.id) || [],
+      notifications: notifByTask.get(t.id) || [],
     };
   });
 }
@@ -352,8 +492,14 @@ async function loadTasksWithDependencies(requestId) {
 async function addTaskAttachment({ requestId, taskId, user, fileName, originalFileName, fileUrl, fileType }) {
   const request = await fetchRequestOrThrow(requestId);
   if (!isGate1Approved(request)) throw httpError(400, "Gate 2 unlocks once this request's Gate 1 review is Approved.");
-  const task = await db.prepare("SELECT id FROM npd_gate2_tasks WHERE id = ? AND request_id = ? AND deleted_at IS NULL").get(taskId, requestId);
+  const task = await db.prepare("SELECT * FROM npd_gate2_tasks WHERE id = ? AND request_id = ? AND deleted_at IS NULL").get(taskId, requestId);
   if (!task) throw httpError(404, "Task not found.");
+
+  // Cost analysis approval: a T-003 waiting on a decision is locked, and a
+  // new upload is what sends it (back) for approval — unless it's already
+  // been approved, in which case an extra file is just an extra file.
+  const needsApproval = await costApprovalApplies(task);
+  if (needsApproval && task.approval_status === "pending") throw httpError(400, costApprovalLockedMessage());
 
   const now = new Date().toISOString();
   await db
@@ -370,7 +516,169 @@ async function addTaskAttachment({ requestId, taskId, user, fileName, originalFi
     description: `${user.name} uploaded "${originalFileName}" to a Gate 2 task.`,
   });
 
+  if (needsApproval && task.approval_status !== "approved") {
+    const isRevision = task.approval_status === "rejected";
+    await db
+      .prepare(
+        `UPDATE npd_gate2_tasks
+         SET approval_status = 'pending', approval_requested_at = ?, approval_requested_by = ?,
+             approval_decided_by = NULL, approval_decided_at = NULL, approval_comment = NULL,
+             status = CASE WHEN status = 'completed' THEN 'in_progress' ELSE status END,
+             updated_by = ?, updated_at = ?
+         WHERE id = ?`
+      )
+      .run(now, user.id, user.id, now, taskId);
+    // Make sure it reads as being worked on, not "Not Started", while it waits.
+    await db.prepare("UPDATE npd_gate2_tasks SET status = 'in_progress' WHERE id = ? AND status = 'not_started'").run(taskId);
+
+    await logActivity({
+      requestId,
+      user,
+      action: "gate2_cost_analysis_submitted",
+      description: `${user.name} sent ${task.task_code} (cost analysis) for approval${isRevision ? " with a revised document" : ""}.`,
+    });
+
+    void notifyCostApproversRequested({ request, task, user, fileName: originalFileName, isRevision }).catch((err) => {
+      console.error(`[npd] cost analysis approval-request notification for task ${taskId} failed:`, err?.message || err);
+    });
+  }
+
   return getGate2Status(requestId, user);
+}
+
+async function notifyCostApproversRequested({ request, task, user, fileName, isRevision }) {
+  const approvers = await listCostApprovers();
+  for (const approver of approvers) {
+    await sendAndLogTaskEmail({
+      requestId: request.id,
+      taskId: task.id,
+      recipient: approver,
+      kind: isRevision ? "cost_approval_resubmitted" : "cost_approval_requested",
+      send: () =>
+        email.sendCostAnalysisApprovalRequestEmail({
+          to: approver.email,
+          recipientName: approver.name,
+          submittedByName: user?.name,
+          requestNumber: request.request_number,
+          customerName: request.customer_name,
+          productName: request.product_name,
+          taskCode: task.task_code,
+          taskTitle: task.title,
+          fileName,
+          isRevision,
+          requestId: request.id,
+        }),
+    });
+  }
+}
+
+// Approve or reject a T-003 cost analysis that's waiting for a decision.
+// Only someone on the Cost analysis approvers roster can decide — no admin
+// override. A rejection
+// needs a reason, which is shown to the owner on the task and in the email.
+async function decideCostAnalysis({ requestId, taskId, user, decision, comment }) {
+  const request = await fetchRequestOrThrow(requestId);
+  if (!isGate1Approved(request)) throw httpError(400, "Gate 2 unlocks once this request's Gate 1 review is Approved.");
+  const task = await db.prepare("SELECT * FROM npd_gate2_tasks WHERE id = ? AND request_id = ? AND deleted_at IS NULL").get(taskId, requestId);
+  if (!task) throw httpError(404, "Task not found.");
+  if (!isCostAnalysisTask(task)) throw httpError(400, "Only the cost analysis task needs this approval.");
+  // Only people on the approver roster — no admin override (2026-12-30, per
+  // request): an admin who needs to step in adds themselves to the roster.
+  if (!(await isCostApprover(user))) {
+    throw httpError(403, "Only someone on the cost analysis approver list can approve or reject this.");
+  }
+  if (task.approval_status !== "pending") {
+    throw httpError(400, "This cost analysis isn't waiting for approval right now — someone may have already decided.");
+  }
+
+  const d = String(decision || "").toLowerCase();
+  if (d !== "approve" && d !== "reject") throw httpError(400, "Decision must be approve or reject.");
+  const reason = String(comment || "").trim().slice(0, 2000);
+  if (d === "reject" && !reason) throw httpError(400, "Please give a reason so the owner knows what to change.");
+
+  const now = new Date().toISOString();
+  const approved = d === "approve";
+  // The WHERE approval_status = 'pending' guard makes "first decision wins"
+  // safe if both approvers click at the same moment.
+  await db
+    .prepare(
+      `UPDATE npd_gate2_tasks
+       SET approval_status = ?, approval_decided_by = ?, approval_decided_at = ?, approval_comment = ?,
+           status = ?, progress_percent = CASE WHEN ? = 1 THEN 100 ELSE progress_percent END,
+           updated_by = ?, updated_at = ?
+       WHERE id = ? AND approval_status = 'pending'`
+    )
+    .run(
+      approved ? "approved" : "rejected",
+      user.id,
+      now,
+      approved ? reason || null : reason,
+      approved ? "completed" : "in_progress",
+      approved ? 1 : 0,
+      user.id,
+      now,
+      taskId
+    );
+  // Re-read rather than relying on an affected-row count (the Postgres
+  // adapter doesn't return one): if our UPDATE didn't land, someone else's
+  // decision did.
+  const after = await db.prepare("SELECT approval_decided_by, approval_decided_at FROM npd_gate2_tasks WHERE id = ?").get(taskId);
+  if (!after || Number(after.approval_decided_by) !== Number(user.id) || new Date(after.approval_decided_at).getTime() !== new Date(now).getTime()) {
+    throw httpError(409, "Someone else just decided on this cost analysis. Refresh to see the latest.");
+  }
+
+  await logActivity({
+    requestId,
+    user,
+    action: approved ? "gate2_cost_analysis_approved" : "gate2_cost_analysis_rejected",
+    description: approved
+      ? `${user.name} approved ${task.task_code} (cost analysis).`
+      : `${user.name} rejected ${task.task_code} (cost analysis): ${reason}`,
+  });
+
+  if (approved) {
+    void notifyDependentsIfUnblocked({ requestId, completedTaskId: taskId, request, actingUser: user }).catch((err) => {
+      console.error(`[npd] Gate 2 task-ready notification sweep for task ${taskId} failed:`, err?.message || err);
+    });
+  }
+
+  void notifyCostAnalysisDecided({ request, task, user, approved, comment: reason }).catch((err) => {
+    console.error(`[npd] cost analysis decision notification for task ${taskId} failed:`, err?.message || err);
+  });
+
+  return getGate2Status(requestId, user);
+}
+
+// Emails the task's Owner, and whoever uploaded the document if that's
+// someone else, never the approver who made the decision themselves.
+async function notifyCostAnalysisDecided({ request, task, user, approved, comment }) {
+  const ids = [...new Set([task.assigned_user_id, task.approval_requested_by].filter((n) => n != null).map(Number))].filter(
+    (id) => id !== Number(user?.id)
+  );
+  for (const id of ids) {
+    const recipient = await db.prepare("SELECT id, name, email FROM users WHERE id = ?").get(id);
+    if (!recipient) continue;
+    await sendAndLogTaskEmail({
+      requestId: request.id,
+      taskId: task.id,
+      recipient,
+      kind: approved ? "cost_approval_approved" : "cost_approval_rejected",
+      send: () =>
+        email.sendCostAnalysisDecisionEmail({
+          to: recipient.email,
+          recipientName: recipient.name,
+          decidedByName: user?.name,
+          approved,
+          comment,
+          requestNumber: request.request_number,
+          customerName: request.customer_name,
+          productName: request.product_name,
+          taskCode: task.task_code,
+          taskTitle: task.title,
+          requestId: request.id,
+        }),
+    });
+  }
 }
 
 // Only the person who uploaded a file, or a Gate 2 Admin, can remove it —
@@ -382,6 +690,11 @@ async function deleteTaskAttachment({ requestId, taskId, attachmentId, user }) {
     .prepare("SELECT * FROM npd_attachments WHERE id = ? AND request_id = ? AND gate2_task_id = ?")
     .get(attachmentId, requestId, taskId);
   if (!attachment) throw httpError(404, "Attachment not found.");
+
+  const parentTask = await db.prepare("SELECT * FROM npd_gate2_tasks WHERE id = ?").get(taskId);
+  if (parentTask && parentTask.approval_status === "pending" && (await costApprovalApplies(parentTask))) {
+    throw httpError(400, costApprovalLockedMessage());
+  }
 
   const isAdmin = await isGate2Admin(user);
   const isUploader = attachment.uploaded_by != null && Number(attachment.uploaded_by) === Number(user?.id);
@@ -404,6 +717,8 @@ async function listAssignableUsers() {
 async function getGate2Status(requestId, user) {
   const request = await fetchRequestOrThrow(requestId);
   const isAdmin = await isGate2Admin(user);
+  const costApprovers = await listCostApprovers();
+  const canDecideCost = costApprovers.some((a) => Number(a.user_id) === Number(user?.id));
 
   if (!isGate1Approved(request)) {
     return {
@@ -435,10 +750,16 @@ async function getGate2Status(requestId, user) {
 
   return {
     locked: false,
-    tasks: tasks.map((t) => ({
-      ...t,
-      can_edit: isAdmin || (t.assigned_user_id != null && Number(t.assigned_user_id) === Number(user?.id)),
-    })),
+    tasks: tasks.map((t) => {
+      const needsCostApproval = isCostAnalysisTask(t) && costApprovers.length > 0;
+      return {
+        ...t,
+        can_edit: isAdmin || (t.assigned_user_id != null && Number(t.assigned_user_id) === Number(user?.id)),
+        needs_cost_approval: needsCostApproval,
+        can_decide_cost_approval: needsCostApproval && t.approval_status === "pending" && canDecideCost,
+      };
+    }),
+    cost_approvers: costApprovers,
     summary: { totalTasks, completedCount, averageProgress },
     allCompleted,
     gate2_status: request.gate2_status,
@@ -634,6 +955,22 @@ async function updateGate2Task({ requestId, taskId, user, body }) {
   }
   const fields = {};
   await applyCommonTaskFields(fields, body_);
+
+  // Cost analysis approval: while waiting for a decision, status and
+  // progress are frozen; and it can only reach Completed by being approved.
+  if (await costApprovalApplies(task)) {
+    const touchesProgress =
+      Object.prototype.hasOwnProperty.call(body_, "status") || Object.prototype.hasOwnProperty.call(body_, "progress_percent");
+    if (task.approval_status === "pending" && touchesProgress) throw httpError(400, costApprovalLockedMessage());
+    if (
+      Object.prototype.hasOwnProperty.call(body_, "status") &&
+      String(body_.status) === "completed" &&
+      task.status !== "completed" &&
+      task.approval_status !== "approved"
+    ) {
+      throw httpError(400, "The cost analysis is completed by approval — upload the cost analysis document and it will be sent to the approvers.");
+    }
+  }
 
   let newlyCompleted = false;
   if (Object.prototype.hasOwnProperty.call(body_, "status")) {
@@ -1047,6 +1384,41 @@ async function listMyReadyGate2Tasks(user) {
     .all(user.id);
 }
 
+// Cost analysis waiting for this user's approval (2026-12-30) — portal side
+// of the approval request; same stateless shape as listMyReadyGate2Tasks.
+async function listMyPendingCostApprovals(user) {
+  if (!user) return [];
+  if (!(await isCostApprover(user))) return [];
+  return db
+    .prepare(
+      `SELECT t.id, t.task_code, t.title, t.request_id, t.approval_requested_at, r.request_number, r.product_name, r.customer_name,
+              u.name AS requested_by_name
+       FROM npd_gate2_tasks t
+       JOIN npd_requests r ON r.id = t.request_id AND r.deleted_at IS NULL
+       LEFT JOIN users u ON u.id = t.approval_requested_by
+       WHERE t.deleted_at IS NULL AND t.approval_status = 'pending' AND UPPER(t.task_code) = ?
+       ORDER BY t.approval_requested_at ASC`
+    )
+    .all(COST_ANALYSIS_TASK_CODE);
+}
+
+// Cost analysis sent back to this user (they're the task's Owner) and not
+// yet re-uploaded — portal side of the rejection notice.
+async function listMyReturnedCostAnalyses(user) {
+  if (!user) return [];
+  return db
+    .prepare(
+      `SELECT t.id, t.task_code, t.title, t.request_id, t.approval_comment, t.approval_decided_at, r.request_number, r.product_name, r.customer_name,
+              u.name AS decided_by_name
+       FROM npd_gate2_tasks t
+       JOIN npd_requests r ON r.id = t.request_id AND r.deleted_at IS NULL
+       LEFT JOIN users u ON u.id = t.approval_decided_by
+       WHERE t.deleted_at IS NULL AND t.approval_status = 'rejected' AND t.assigned_user_id = ? AND UPPER(t.task_code) = ?
+       ORDER BY t.approval_decided_at DESC`
+    )
+    .all(user.id, COST_ANALYSIS_TASK_CODE);
+}
+
 // ─── Gate 2 Owner options (admin-managed) ──────────────────────────────────
 // A standing, admin-curated reference list for the Owner field's autocomplete
 // — supplements (never replaces) the per-project "names already typed on this
@@ -1150,4 +1522,10 @@ module.exports = {
   listGate2Admins,
   addGate2Admin,
   removeGate2Admin,
+  decideCostAnalysis,
+  listCostApprovers,
+  addCostApprover,
+  removeCostApprover,
+  listMyPendingCostApprovals,
+  listMyReturnedCostAnalyses,
 };

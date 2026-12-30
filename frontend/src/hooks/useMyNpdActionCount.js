@@ -33,12 +33,25 @@ export function useMyNpdActionCount(user) {
         return 0;
       }
     };
-    const [pmCount, gate1Count, gate2Count] = await Promise.all([
+    const fetchDeadlineCount = async () => {
+      try {
+        const { data } = await api.get("/npd/my-task-deadlines");
+        return (data?.dueSoon?.length || 0) + (data?.overdue?.length || 0);
+      } catch {
+        return 0;
+      }
+    };
+    // Cost analysis approvals (2026-12-30): waiting for my approval, and
+    // sent back to me for revision, both count toward the badge.
+    const [pmCount, gate1Count, gate2Count, deadlineCount, costPendingCount, costReturnedCount] = await Promise.all([
       fetchCount("/npd/my-pending-pm-decisions"),
       fetchCount("/npd/my-pending-decisions"),
       fetchCount("/npd/gate2/my-pending-decisions"),
+      fetchDeadlineCount(),
+      fetchCount("/npd/gate2/my-pending-cost-approvals"),
+      fetchCount("/npd/gate2/my-returned-cost-analyses"),
     ]);
-    setCount(pmCount + gate1Count + gate2Count);
+    setCount(pmCount + gate1Count + gate2Count + deadlineCount + costPendingCount + costReturnedCount);
   }, [user?.id, canAccess]);
 
   useEffect(() => {

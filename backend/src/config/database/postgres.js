@@ -1373,6 +1373,50 @@ async function migrateColumns(client) {
     // dashboard badge) the moment every task this one depends on is marked
     // Completed. See npdGate2.service.js for the notification logic.
     "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    // Gate 2 cost analysis (T-003) approval (2026-12-30) — once the cost
+    // analysis document is uploaded, the approvers are notified; once any one
+    // of them approves it moves on to the next task, and if they reject, T-003
+    // reopens so the assigned person can upload a revised doc. Who gets
+    // notified is a standing, admin-managed roster picked on the NPD Admin
+    // page (nobody is hardcoded). The approval state lives on the task row itself:
+    // approval_status is NULL (never sent), 'pending', 'approved' or
+    // 'rejected'; approval_comment holds the rejection reason. See
+    // npdGate2.service.js for the flow.
+    `CREATE TABLE IF NOT EXISTS npd_gate2_cost_approvers (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )`,
+    // One row per notification attempt for a Gate 2 task, so the task can
+    // show who was emailed, when, and whether it actually went out (status
+    // 'sent', 'skipped' when email isn't set up or the person has no email
+    // address, or 'failed' with the error in detail).
+    `CREATE TABLE IF NOT EXISTS npd_gate2_notification_log (
+      id SERIAL PRIMARY KEY,
+      request_id INTEGER REFERENCES npd_requests(id) ON DELETE CASCADE,
+      gate2_task_id INTEGER REFERENCES npd_gate2_tasks(id) ON DELETE CASCADE,
+      recipient_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL,
+      recipient_name TEXT,
+      recipient_email TEXT,
+      kind TEXT NOT NULL,
+      channel TEXT NOT NULL DEFAULT 'email',
+      status TEXT NOT NULL,
+      detail TEXT,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )`,
+    "CREATE INDEX IF NOT EXISTS idx_npd_gate2_notification_log_task ON npd_gate2_notification_log (gate2_task_id)",
+    // Executive Dashboard extra viewers (2026-12-30). NPD admins and the SLT
+    // approver roster can always see the dashboard tab; anyone listed here can
+    // too. Managed from the NPD Administration page.
+    `CREATE TABLE IF NOT EXISTS npd_exec_dashboard_users (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      created_at TIMESTAMPTZ DEFAULT CURRENT_TIMESTAMP
+    )`,
+    "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS approval_status TEXT",
+    "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS approval_requested_at TIMESTAMPTZ",
+    "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS approval_requested_by INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS approval_decided_by INTEGER REFERENCES users(id) ON DELETE SET NULL",
+    "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS approval_decided_at TIMESTAMPTZ",
+    "ALTER TABLE npd_gate2_tasks ADD COLUMN IF NOT EXISTS approval_comment TEXT",
     // Gate 2 "Owner" admin-curated picklist (2026-11-27) — supplements the
     // Owner field's self-learning per-project autocomplete (which only
     // suggests names already typed on that specific request) with a
@@ -1467,6 +1511,17 @@ async function migrateColumns(client) {
     // free text and unrestricted, same reasons as Gate 2's).
     "ALTER TABLE npd_gate3_tasks ADD COLUMN IF NOT EXISTS assigned_user_id INTEGER REFERENCES users(id) ON DELETE SET NULL",
     "CREATE INDEX IF NOT EXISTS idx_npd_requests_gate3_status ON npd_requests (gate3_status)",
+    // Gate 2/Gate 3 task deadline reminders (2026-12-15). See the matching
+    // migration (same name, same rationale) in config/database/sqlite.js.
+    `CREATE TABLE IF NOT EXISTS npd_task_deadline_reminders (
+      id SERIAL PRIMARY KEY,
+      gate INTEGER NOT NULL CHECK(gate IN (2, 3)),
+      task_id INTEGER NOT NULL,
+      reminder_type TEXT NOT NULL CHECK(reminder_type IN ('due_soon', 'overdue')),
+      sent_at TEXT NOT NULL,
+      delay_days INTEGER,
+      UNIQUE(gate, task_id, reminder_type)
+    )`,
     // Master Calendar email subscription — one admin-configured row (always
     // id=1) controlling an automatic "send the whole calendar as an Excel
     // attachment" digest email. See sltCalendar.service.js's

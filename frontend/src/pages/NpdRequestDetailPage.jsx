@@ -324,8 +324,8 @@ function OverviewTab({ request, onUpdated }) {
   const rows = [
     ["Channel", request.channel || "—"],
     ["Plant", request.plant || "—"],
-    ["Start date", request.start_date || "—"],
-    ["Target launch date", request.requested_launch_date || "—"],
+    ["Submit Date", request.start_date || "—"],
+    ["Requested Launch Date", request.requested_launch_date || "—"],
     ["Created by", `${request.created_by_name || "—"} on ${new Date(request.created_at).toLocaleDateString()}`],
   ];
 

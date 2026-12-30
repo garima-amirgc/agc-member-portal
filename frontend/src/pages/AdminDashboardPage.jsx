@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import api from "../services/api";
 import { uploadLessonVideo, uploadResourceDocumentFile } from "../services/directUpload";
@@ -234,6 +234,55 @@ function TrainingTemplatesSection() {
   );
 }
 
+// ─── List filters for Uploaded videos / Uploaded documents (2026-12-30) ─────
+// A compact row of filters above each list: a search box plus a few
+// dropdowns. The dropdown options come from what's actually in the list, so
+// they never offer a value with nothing behind it.
+const FILTER_FIELD =
+  "rounded border border-slate-300 bg-white px-2 py-1.5 text-xs text-slate-800 dark:border-slate-600 dark:bg-slate-700 dark:text-slate-100";
+
+function uniqueSorted(values) {
+  return [...new Set(values.filter((v) => v != null && String(v).trim() !== "").map((v) => String(v).trim()))].sort((a, b) =>
+    a.localeCompare(b)
+  );
+}
+
+function ListFilters({ search, onSearch, searchPlaceholder, selects, shown, total, onClear }) {
+  const active = !!search.trim() || selects.some((f) => f.value !== "");
+  return (
+    <div className="mb-3 space-y-2">
+      <input
+        type="search"
+        className={`${FILTER_FIELD} w-full`}
+        placeholder={searchPlaceholder}
+        value={search}
+        onChange={(e) => onSearch(e.target.value)}
+        aria-label={searchPlaceholder}
+      />
+      <div className="flex flex-wrap items-center gap-2">
+        {selects.map((f) => (
+          <select key={f.key} className={FILTER_FIELD} value={f.value} onChange={(e) => f.onChange(e.target.value)} aria-label={f.allLabel}>
+            <option value="">{f.allLabel}</option>
+            {f.options.map((o) => (
+              <option key={o.value} value={o.value}>
+                {o.label}
+              </option>
+            ))}
+          </select>
+        ))}
+        <span className="ml-auto text-[11px] text-slate-500 dark:text-slate-400">
+          {active ? `Showing ${shown} of ${total}` : `${total} total`}
+        </span>
+        {active ? (
+          <button type="button" onClick={onClear} className="text-[11px] font-semibold text-brand-blue underline dark:text-brand-green">
+            Clear
+          </button>
+        ) : null}
+      </div>
+    </div>
+  );
+}
+
 const EMPTY_COURSE = { title: "", description: "", business_unit: "AGC", resource_category: "", department: "", topic: "" };
 const EMPTY_DOC = { business_unit: "AGC", category: "finance", title: "", topic: "" };
 const EMPTY_REPORT = { business_unit: "AGC", title: "", link_url: "", description: "" };
@@ -260,6 +309,60 @@ export default function AdminDashboardPage() {
   const [reportEdit, setReportEdit] = useState(null);
   const [savingReportEdit, setSavingReportEdit] = useState(false);
   const [topicSuggestions, setTopicSuggestions] = useState([]);
+  // List filters (2026-12-30).
+  const [videoFilter, setVideoFilter] = useState({ q: "", facility: "", department: "", section: "" });
+  const [docFilter, setDocFilter] = useState({ q: "", facility: "", category: "", topic: "" });
+
+  const categoryLabel = (key) => CATEGORIES.find((x) => x.key === key)?.label || key;
+
+  const videoOptions = useMemo(
+    () => ({
+      facility: uniqueSorted(courses.map((c) => c.business_unit)).map((v) => ({ value: v, label: v })),
+      department: [
+        ...uniqueSorted(courses.map((c) => c.department)).map((v) => ({ value: v, label: v })),
+        ...(courses.some((c) => !c.department) ? [{ value: "__all__", label: "Shown to all departments" }] : []),
+      ],
+      section: [
+        ...uniqueSorted(courses.map((c) => c.resource_category)).map((v) => ({ value: v, label: `Resources · ${categoryLabel(v)}` })),
+        ...(courses.some((c) => !c.resource_category) ? [{ value: "__none__", label: "Not listed in Resources" }] : []),
+      ],
+    }),
+    [courses]
+  );
+
+  const filteredCourses = useMemo(() => {
+    const q = videoFilter.q.trim().toLowerCase();
+    return courses.filter((c) => {
+      if (q && !`${c.title || ""} ${c.description || ""}`.toLowerCase().includes(q)) return false;
+      if (videoFilter.facility && c.business_unit !== videoFilter.facility) return false;
+      if (videoFilter.department === "__all__" ? !!c.department : videoFilter.department && c.department !== videoFilter.department) return false;
+      if (videoFilter.section === "__none__" ? !!c.resource_category : videoFilter.section && c.resource_category !== videoFilter.section) return false;
+      return true;
+    });
+  }, [courses, videoFilter]);
+
+  const docOptions = useMemo(
+    () => ({
+      facility: uniqueSorted(resourceDocuments.map((d) => d.business_unit)).map((v) => ({ value: v, label: v })),
+      category: uniqueSorted(resourceDocuments.map((d) => d.category)).map((v) => ({ value: v, label: categoryLabel(v) })),
+      topic: [
+        ...uniqueSorted(resourceDocuments.map((d) => d.topic)).map((v) => ({ value: v, label: v })),
+        ...(resourceDocuments.some((d) => !d.topic) ? [{ value: "__none__", label: "No tab name" }] : []),
+      ],
+    }),
+    [resourceDocuments]
+  );
+
+  const filteredDocuments = useMemo(() => {
+    const q = docFilter.q.trim().toLowerCase();
+    return resourceDocuments.filter((d) => {
+      if (q && !`${d.title || ""} ${d.topic || ""} ${d.original_file_name || d.file_name || ""}`.toLowerCase().includes(q)) return false;
+      if (docFilter.facility && d.business_unit !== docFilter.facility) return false;
+      if (docFilter.category && d.category !== docFilter.category) return false;
+      if (docFilter.topic === "__none__" ? !!d.topic : docFilter.topic && d.topic !== docFilter.topic) return false;
+      return true;
+    });
+  }, [resourceDocuments, docFilter]);
 
   const loadTopics = useCallback((facility, category) => {
     if (!facility || !category) return;
@@ -753,11 +856,28 @@ export default function AdminDashboardPage() {
 
               <section className="card flex max-h-[calc(100svh-10rem)] flex-col">
                 <h2 className="mb-3 text-lg font-semibold">Uploaded videos</h2>
+                {courses.length > 0 ? (
+                  <ListFilters
+                    search={videoFilter.q}
+                    onSearch={(q) => setVideoFilter((f) => ({ ...f, q }))}
+                    searchPlaceholder="Search videos by name or description…"
+                    selects={[
+                      { key: "facility", allLabel: "All facilities", value: videoFilter.facility, options: videoOptions.facility, onChange: (v) => setVideoFilter((f) => ({ ...f, facility: v })) },
+                      { key: "department", allLabel: "All departments", value: videoFilter.department, options: videoOptions.department, onChange: (v) => setVideoFilter((f) => ({ ...f, department: v })) },
+                      { key: "section", allLabel: "Any Resources section", value: videoFilter.section, options: videoOptions.section, onChange: (v) => setVideoFilter((f) => ({ ...f, section: v })) },
+                    ]}
+                    shown={filteredCourses.length}
+                    total={courses.length}
+                    onClear={() => setVideoFilter({ q: "", facility: "", department: "", section: "" })}
+                  />
+                ) : null}
                 <div className="min-h-0 flex-1 space-y-2 overflow-y-auto pr-1">
                   {courses.length === 0 ? (
                     <div className="text-sm text-slate-500 dark:text-slate-400">No videos yet.</div>
+                  ) : filteredCourses.length === 0 ? (
+                    <div className="text-sm text-slate-500 dark:text-slate-400">No videos match these filters.</div>
                   ) : (
-                    courses.map((c) => (
+                    filteredCourses.map((c) => (
                       <div key={c.id} className="rounded-xl border p-3 dark:border-slate-700">
                         {courseEdit?.id === c.id ? (
                           <form className="agc-form space-y-2" onSubmit={saveCourseEdit}>
@@ -1053,11 +1173,28 @@ export default function AdminDashboardPage() {
 
               <section className="card flex max-h-[calc(100svh-10rem)] flex-col">
                 <h2 className="mb-3 text-lg font-semibold">Uploaded documents</h2>
-                <div className="grid min-h-0 flex-1 gap-3 overflow-y-auto pr-1">
+                {resourceDocuments.length > 0 ? (
+                  <ListFilters
+                    search={docFilter.q}
+                    onSearch={(q) => setDocFilter((f) => ({ ...f, q }))}
+                    searchPlaceholder="Search documents by title, tab or file name…"
+                    selects={[
+                      { key: "facility", allLabel: "All facilities", value: docFilter.facility, options: docOptions.facility, onChange: (v) => setDocFilter((f) => ({ ...f, facility: v })) },
+                      { key: "category", allLabel: "All categories", value: docFilter.category, options: docOptions.category, onChange: (v) => setDocFilter((f) => ({ ...f, category: v })) },
+                      { key: "topic", allLabel: "All tabs", value: docFilter.topic, options: docOptions.topic, onChange: (v) => setDocFilter((f) => ({ ...f, topic: v })) },
+                    ]}
+                    shown={filteredDocuments.length}
+                    total={resourceDocuments.length}
+                    onClear={() => setDocFilter({ q: "", facility: "", category: "", topic: "" })}
+                  />
+                ) : null}
+                <div className="grid min-h-0 flex-1 content-start gap-3 overflow-y-auto pr-1">
                   {resourceDocuments.length === 0 ? (
                     <div className="text-sm text-slate-500 dark:text-slate-400">No documents yet.</div>
+                  ) : filteredDocuments.length === 0 ? (
+                    <div className="text-sm text-slate-500 dark:text-slate-400">No documents match these filters.</div>
                   ) : (
-                    resourceDocuments.map((d) => {
+                    filteredDocuments.map((d) => {
                       const catLabel = CATEGORIES.find((c) => c.key === d.category)?.label || d.category;
                       const metaLine = `${d.business_unit} · ${catLabel} · Documents`;
                       const docTo = `/facilities/${d.business_unit}/resources/${d.category}/document/${d.id}`;

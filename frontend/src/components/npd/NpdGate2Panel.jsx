@@ -58,6 +58,8 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
   const [decidingBusy, setDecidingBusy] = useState(false);
   const [expandedId, setExpandedId] = useState(null);
   const [uploadingTaskId, setUploadingTaskId] = useState(null);
+  const [costDecisionBusyId, setCostDecisionBusyId] = useState(null);
+  const [rejectReasons, setRejectReasons] = useState({}); // taskId -> reason text
 
   const load = async () => {
     setLoading(true);
@@ -173,6 +175,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
         file_type: file.type || null,
       });
       setData(gate2);
+      window.dispatchEvent(new Event("agc-npd-changed"));
     } catch (err) {
       setError(friendlyErrorMessage(err, "Could not upload that file."));
     } finally {
@@ -191,6 +194,31 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
       setError(friendlyErrorMessage(err, "Could not remove that file."));
     } finally {
       setUploadingTaskId(null);
+    }
+  };
+
+  // Cost analysis (T-003) approval (2026-12-30) — Approve / Reject by a Cost
+  // analysis approver. A rejection needs a reason; it reopens the task for
+  // its Owner to upload a revised document.
+  const decideCostAnalysis = async (task, decision) => {
+    const comment = String(rejectReasons[task.id] || "").trim();
+    if (decision === "reject" && !comment) {
+      setError("Please give a reason for rejecting, so the owner knows what to change.");
+      return;
+    }
+    if (decision === "approve" && !window.confirm(`Approve the cost analysis for ${task.task_code}? It will be marked Completed.`)) return;
+    setCostDecisionBusyId(task.id);
+    setError("");
+    try {
+      const { data: gate2 } = await api.post(`/npd/requests/${requestId}/gate2/tasks/${task.id}/cost-approval`, { decision, comment });
+      setData(gate2);
+      setRejectReasons((prev) => ({ ...prev, [task.id]: "" }));
+      window.dispatchEvent(new Event("agc-npd-changed"));
+    } catch (err) {
+      setError(friendlyErrorMessage(err, "Could not record that decision."));
+      await load();
+    } finally {
+      setCostDecisionBusyId(null);
     }
   };
 
@@ -352,6 +380,16 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                 const isOpen = expandedId === task.id;
                 const statusLabel = NPD_GATE2_TASK_STATUS_OPTIONS.find((o) => o.value === task.status)?.label || task.status;
                 const priorityLabel = NPD_GATE2_TASK_PRIORITY_OPTIONS.find((o) => o.value === task.priority)?.label || task.priority;
+                const costPending = !!task.needs_cost_approval && task.approval_status === "pending";
+                const costApprovalBadge = !task.needs_cost_approval
+                  ? null
+                  : task.approval_status === "pending"
+                    ? ["Awaiting approval", "bg-amber-100 text-amber-800 dark:bg-amber-900/40 dark:text-amber-200"]
+                    : task.approval_status === "approved"
+                      ? ["Approved", "bg-emerald-100 text-emerald-800 dark:bg-emerald-900/40 dark:text-emerald-200"]
+                      : task.approval_status === "rejected"
+                        ? ["Sent back", "bg-red-100 text-red-800 dark:bg-red-900/40 dark:text-red-200"]
+                        : null;
 
                 return (
                   <div
@@ -376,6 +414,11 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                       <span className={`hidden shrink-0 rounded-full px-2 py-0.5 text-[10px] font-semibold sm:inline ${npdGate2TaskPriorityBadgeClass(task.priority)}`}>
                         {priorityLabel}
                       </span>
+                      {costApprovalBadge ? (
+                        <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${costApprovalBadge[1]}`}>
+                          {costApprovalBadge[0]}
+                        </span>
+                      ) : null}
                       <span className={`shrink-0 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${npdGate2TaskStatusBadgeClass(task.status)}`}>
                         {statusLabel}
                       </span>
@@ -467,7 +510,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                             <select
                               className={FIELD + " w-full disabled:opacity-60"}
                               value={task.status}
-                              disabled={!canEditField(task, "status")}
+                              disabled={!canEditField(task, "status") || costPending}
                               onChange={(e) => saveTask(task.id, { status: e.target.value })}
                             >
                               {NPD_GATE2_TASK_STATUS_OPTIONS.map((o) => (
@@ -511,7 +554,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                                 max="100"
                                 className={FIELD + " w-full disabled:opacity-60"}
                                 value={editValue(task, "progress_percent")}
-                                disabled={!canEditField(task, "progress_percent")}
+                                disabled={!canEditField(task, "progress_percent") || costPending}
                                 onChange={(e) => setEdit(task.id, "progress_percent", e.target.value)}
                                 onBlur={(e) => saveTask(task.id, { progress_percent: Number(e.target.value) || 0 })}
                               />
@@ -584,11 +627,29 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                           />
                         </label>
 
+                        {task.needs_cost_approval ? (
+                          <CostApprovalBox
+                            task={task}
+                            approvers={data.cost_approvers || []}
+                            busy={costDecisionBusyId === task.id}
+                            reason={rejectReasons[task.id] || ""}
+                            onReasonChange={(v) => setRejectReasons((prev) => ({ ...prev, [task.id]: v }))}
+                            onDecide={(decision) => decideCostAnalysis(task, decision)}
+                          />
+                        ) : null}
+
                         <div className="mt-3 border-t border-slate-100 pt-2.5 dark:border-white/10">
                           <div className="mb-1.5 flex items-center justify-between gap-2">
                             <span className="text-xs font-semibold text-slate-500 dark:text-slate-400">Documents</span>
+                            {costPending ? (
+                              <span className="shrink-0 text-xs italic text-slate-400">Locked while waiting for approval</span>
+                            ) : (
                             <label className="shrink-0 cursor-pointer text-xs font-semibold text-[#0B3EAF] hover:underline dark:text-[#A7D344]">
-                              {uploadingTaskId === task.id ? "Uploading…" : "+ Upload document"}
+                              {uploadingTaskId === task.id
+                                ? "Uploading…"
+                                : task.needs_cost_approval && task.approval_status === "rejected"
+                                  ? "+ Upload revised document"
+                                  : "+ Upload document"}
                               <input
                                 type="file"
                                 className="hidden"
@@ -601,6 +662,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                                 }}
                               />
                             </label>
+                            )}
                           </div>
                           {(task.attachments || []).length === 0 ? (
                             <p className="text-xs italic text-slate-400">No documents uploaded yet.</p>
@@ -621,7 +683,7 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
                                     {a.original_file_name}
                                   </a>
                                   <span className="shrink-0 text-slate-400">{a.uploaded_by_name}</span>
-                                  {isAdmin || Number(a.uploaded_by) === Number(user?.id) ? (
+                                  {!costPending && (isAdmin || Number(a.uploaded_by) === Number(user?.id)) ? (
                                     <button
                                       type="button"
                                       onClick={() => removeTaskAttachment(task.id, a.id)}
@@ -762,6 +824,112 @@ export default function NpdGate2Panel({ requestId, onRequestChanged }) {
           </div>
         )}
       </section>
+    </div>
+  );
+}
+
+// Cost analysis (T-003) approval box (2026-12-30) — shows where the approval
+// stands and, for a Cost analysis approver while it's waiting, the Approve /
+// Reject controls. A rejection needs a reason, shown here to the owner.
+function CostApprovalBox({ task, approvers, busy, reason, onReasonChange, onDecide }) {
+  const names = approvers.map((a) => a.name).join(" or ") || "the approvers";
+  const when = (iso) => (iso ? new Date(iso).toLocaleString() : "");
+  const status = task.approval_status;
+
+  let tone = "border-slate-200 bg-slate-50 text-slate-700 dark:border-white/10 dark:bg-white/[0.03] dark:text-slate-200";
+  let message = `Upload the cost analysis document below and it will be sent to ${names} for approval.`;
+  if (status === "pending") {
+    tone = "border-amber-200 bg-amber-50 text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-100";
+    message = `Waiting for approval from ${names}${task.approval_requested_at ? ` (sent ${when(task.approval_requested_at)})` : ""}. This task is locked until one of them decides.`;
+  } else if (status === "approved") {
+    tone = "border-emerald-200 bg-emerald-50 text-emerald-900 dark:border-emerald-900/50 dark:bg-emerald-950/30 dark:text-emerald-100";
+    message = `Approved by ${task.approval_decided_by_name || "an approver"}${task.approval_decided_at ? ` on ${when(task.approval_decided_at)}` : ""}.`;
+  } else if (status === "rejected") {
+    tone = "border-red-200 bg-red-50 text-red-900 dark:border-red-900/50 dark:bg-red-950/30 dark:text-red-100";
+    message = `Sent back by ${task.approval_decided_by_name || "an approver"}${task.approval_decided_at ? ` on ${when(task.approval_decided_at)}` : ""}. Make the changes and upload a revised document to send it for approval again.`;
+  }
+
+  return (
+    <div className={`mt-3 rounded-lg border px-3 py-2.5 text-xs ${tone}`}>
+      <div className="mb-1 font-semibold">Cost analysis approval</div>
+      <p>{message}</p>
+      {status === "rejected" && task.approval_comment ? (
+        <p className="mt-1.5">
+          <span className="font-semibold">Reason:</span> {task.approval_comment}
+        </p>
+      ) : null}
+
+      <NotificationLog items={task.notifications || []} />
+
+      {task.can_decide_cost_approval ? (
+        <div className="mt-2.5 space-y-2 border-t border-amber-200/70 pt-2.5 dark:border-amber-900/50">
+          <textarea
+            className="w-full rounded border border-slate-300 bg-white p-2 text-xs text-slate-900 dark:border-slate-700 dark:bg-slate-900 dark:text-white"
+            rows={2}
+            placeholder="Reason (required if you reject)"
+            value={reason}
+            disabled={busy}
+            onChange={(e) => onReasonChange(e.target.value)}
+          />
+          <div className="flex flex-wrap justify-end gap-2">
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDecide("reject")}
+              className="rounded border border-red-300 bg-white px-3 py-1.5 text-xs font-semibold text-red-700 hover:bg-red-50 disabled:opacity-50 dark:border-red-900/60 dark:bg-transparent dark:text-red-300"
+            >
+              Reject
+            </button>
+            <button
+              type="button"
+              disabled={busy}
+              onClick={() => onDecide("approve")}
+              className="rounded bg-emerald-600 px-3 py-1.5 text-xs font-semibold text-white hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {busy ? "Saving…" : "Approve"}
+            </button>
+          </div>
+        </div>
+      ) : null}
+    </div>
+  );
+}
+
+// Notification record (2026-12-30) — every email sent for this task, newest
+// first, with whether it actually went out. Answers "how do we know the
+// notification was sent?" right on the task.
+const NOTIFICATION_KIND_LABELS = {
+  cost_approval_requested: "Asked to approve",
+  cost_approval_resubmitted: "Asked to approve (revised)",
+  cost_approval_approved: "Told it was approved",
+  cost_approval_rejected: "Told it was sent back",
+};
+
+function NotificationLog({ items }) {
+  if (items.length === 0) return null;
+  const statusStyle = {
+    sent: "text-emerald-700 dark:text-emerald-300",
+    skipped: "text-amber-700 dark:text-amber-300",
+    failed: "text-red-700 dark:text-red-300",
+  };
+  const statusLabel = { sent: "Email sent", skipped: "Email not sent", failed: "Email failed" };
+  return (
+    <div className="mt-2.5 border-t border-black/10 pt-2 dark:border-white/10">
+      <div className="mb-1 font-semibold">Notifications</div>
+      <ul className="space-y-1">
+        {items.map((n) => (
+          <li key={n.id} className="flex flex-wrap items-baseline gap-x-2">
+            <span className="font-medium">{n.recipient_name || n.recipient_email || "Unknown"}</span>
+            <span className="opacity-75">{NOTIFICATION_KIND_LABELS[n.kind] || n.kind}</span>
+            <span className={`font-semibold ${statusStyle[n.status] || ""}`} title={n.detail || n.recipient_email || ""}>
+              {statusLabel[n.status] || n.status}
+            </span>
+            <span className="opacity-60">{n.created_at ? new Date(n.created_at).toLocaleString() : ""}</span>
+            {n.status !== "sent" && n.detail ? <span className="w-full opacity-75">{n.detail}</span> : null}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 opacity-60">It also shows on each person's NPD dashboard until it's dealt with.</p>
     </div>
   );
 }

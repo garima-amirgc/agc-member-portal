@@ -1679,6 +1679,293 @@ async function sendGate2TaskAssignedEmail({
   return sendMail({ to, subject, text, html });
 }
 
+/**
+ * Task deadline reminders (2026-12-15) — "if the planned end date...get
+ * closer can we send a notification...it should be send in the form of
+ * notification in email and in dashboard as well". One shared pair of
+ * templates covers both Gate 2 (Action Tracker) and Gate 3 (Launch
+ * Execution) tasks — the only difference between the two gates is the
+ * label text passed in (gateLabel/taskLabel), everything else about a
+ * "your task's deadline is close" or "your task is overdue" email is
+ * identical. Fired from npdDeadlineReminders.service.js's daily scan, same
+ * fire-and-forget pattern as the Gate 2 emails above. sendTaskDueSoonEmail
+ * is sent at most once per task (ever); sendTaskOverdueEmail re-sends every
+ * few days while the task stays overdue — see that service for the exact
+ * timing rules.
+ */
+async function sendTaskDueSoonEmail({
+  to,
+  recipientName,
+  gateLabel,
+  requestNumber,
+  customerName,
+  productName,
+  taskLabel,
+  requestId,
+  plannedEndDate,
+  daysUntilDue,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+  const dayWord = daysUntilDue === 1 ? "day" : "days";
+
+  const subject = `Due in ${daysUntilDue} ${dayWord}: ${taskLabel} on ${requestNumber}`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    `A ${gateLabel} task assigned to you is due in ${daysUntilDue} ${dayWord}.`,
+    "",
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
+    `Customer: ${customerName || "—"}`,
+    `Task: ${taskLabel}`,
+    `Planned end date: ${plannedEndDate}`,
+    "",
+    `Open it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">A task's deadline is getting close</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;">A ${escapeHtml(gateLabel)} task assigned to you is due in <strong>${daysUntilDue} ${dayWord}</strong>.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskLabel)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Planned end date</td><td style="padding:5px 0;font-size:13px;color:#b45309;font-weight:600;">${escapeHtml(plannedEndDate)}</td></tr>
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Open request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `${taskLabel} is due in ${daysUntilDue} ${dayWord} on ${requestNumber}`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
+async function sendTaskOverdueEmail({
+  to,
+  recipientName,
+  gateLabel,
+  requestNumber,
+  customerName,
+  productName,
+  taskLabel,
+  requestId,
+  plannedEndDate,
+  daysOverdue,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+  const dayWord = daysOverdue === 1 ? "day" : "days";
+
+  const subject = `Overdue by ${daysOverdue} ${dayWord}: ${taskLabel} on ${requestNumber}`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    `A ${gateLabel} task assigned to you is overdue by ${daysOverdue} ${dayWord}.`,
+    "",
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
+    `Customer: ${customerName || "—"}`,
+    `Task: ${taskLabel}`,
+    `Planned end date: ${plannedEndDate}`,
+    "",
+    `Open it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .filter(Boolean)
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">A task is overdue</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;">A ${escapeHtml(gateLabel)} task assigned to you is <strong>overdue by ${daysOverdue} ${dayWord}</strong>.</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#fef2f2;border-radius:10px;padding:16px 20px;border:1px solid #fecaca;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskLabel)}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Planned end date</td><td style="padding:5px 0;font-size:13px;color:#b91c1c;font-weight:700;">${escapeHtml(plannedEndDate)}</td></tr>
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#B91C1C;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Open request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `${taskLabel} is overdue by ${daysOverdue} ${dayWord} on ${requestNumber}`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
+/**
+ * Gate 2 cost analysis (T-003) approval (2026-12-30). Sent to every
+ * Cost analysis approver (NPD Admin page) the moment the task's owner
+ * uploads the cost analysis document — and again each time a revised one is
+ * uploaded after a rejection. Either approver can decide; first one wins.
+ */
+async function sendCostAnalysisApprovalRequestEmail({
+  to,
+  recipientName,
+  submittedByName,
+  requestNumber,
+  customerName,
+  productName,
+  taskCode,
+  taskTitle,
+  fileName,
+  isRevision,
+  requestId,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+
+  const subject = `${isRevision ? "Revised cost analysis" : "Cost analysis"} needs your approval: ${requestNumber}`;
+  const intro = isRevision
+    ? `${submittedByName || "The task owner"} uploaded a revised cost analysis after it was sent back. Please review it and approve or reject it.`
+    : `${submittedByName || "The task owner"} uploaded the cost analysis for this request. Please review it and approve or reject it.`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    intro,
+    "",
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
+    `Customer: ${customerName || "—"}`,
+    `Task: ${taskCode} — ${taskTitle}`,
+    fileName ? `Document: ${fileName}` : "",
+    "",
+    `Review it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ]
+    .join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">${isRevision ? "Revised cost analysis to approve" : "Cost analysis to approve"}</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;">${escapeHtml(intro)}</p>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskCode)} — ${escapeHtml(taskTitle)}</td></tr>
+    ${fileName ? `<tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Document</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(fileName)}</td></tr>` : ""}
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Review and decide →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: `${taskCode} on ${requestNumber} is waiting for your approval`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
+/**
+ * Gate 2 cost analysis (T-003) decision (2026-12-30). Sent to the task's
+ * owner (and whoever uploaded the document, if different) once an approver
+ * approves or rejects it. A rejection carries the approver's reason and
+ * tells the owner to upload a revised document.
+ */
+async function sendCostAnalysisDecisionEmail({
+  to,
+  recipientName,
+  decidedByName,
+  approved,
+  comment,
+  requestNumber,
+  customerName,
+  productName,
+  taskCode,
+  taskTitle,
+  requestId,
+}) {
+  if (!to) return { skipped: true };
+
+  const base = String(process.env.APP_BASE_URL || process.env.FRONTEND_URL || "")
+    .trim()
+    .replace(/\/+$/, "");
+  const requestUrl = `${base}/npd/requests/${encodeURIComponent(requestId)}`;
+
+  const subject = approved
+    ? `Cost analysis approved: ${taskCode} on ${requestNumber}`
+    : `Cost analysis sent back for revision: ${taskCode} on ${requestNumber}`;
+  const intro = approved
+    ? `${decidedByName || "An approver"} approved the cost analysis. ${taskCode} is now marked Completed and the project moves on to the next task.`
+    : `${decidedByName || "An approver"} rejected the cost analysis. ${taskCode} has been reopened — please make the changes and upload a revised document.`;
+  const text = [
+    `Hello${recipientName ? ` ${recipientName}` : ""},`,
+    "",
+    intro,
+    !approved && comment ? `\nReason: ${comment}` : "",
+    "",
+    `Request: ${requestNumber} — ${productName || "Untitled request"}`,
+    `Customer: ${customerName || "—"}`,
+    `Task: ${taskCode} — ${taskTitle}`,
+    "",
+    `Open it: ${requestUrl}`,
+    "",
+    `This message was sent by ${APP_MAIL_BRAND}.`,
+  ].join("\n");
+
+  const bodyHtml = `
+  <p style="margin:0 0 12px 0;font-size:18px;font-weight:600;color:#0f172a;">${approved ? "Cost analysis approved" : "Cost analysis needs revision"}</p>
+  <p style="margin:0 0 16px 0;">Hello${recipientName ? ` ${escapeHtml(recipientName)}` : ""},</p>
+  <p style="margin:0 0 16px 0;">${escapeHtml(intro)}</p>
+  ${
+    !approved && comment
+      ? `<div style="margin:0 0 16px 0;padding:12px 16px;border-left:4px solid #E02B20;background:#fef2f2;border-radius:6px;font-size:14px;color:#7f1d1d;"><strong>Reason:</strong> ${escapeHtml(comment)}</div>`
+      : ""
+  }
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="background:#f8fafc;border-radius:10px;padding:16px 20px;border:1px solid #e2e8f0;margin-bottom:20px;">
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;width:160px;vertical-align:top;">Request</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(requestNumber)} — ${escapeHtml(productName || "Untitled request")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Customer</td><td style="padding:5px 0;font-size:13px;color:#0f172a;">${escapeHtml(customerName || "—")}</td></tr>
+    <tr><td style="padding:5px 0;font-size:13px;color:#64748b;vertical-align:top;">Task</td><td style="padding:5px 0;font-size:13px;color:#0f172a;font-weight:600;">${escapeHtml(taskCode)} — ${escapeHtml(taskTitle)}</td></tr>
+  </table>
+  <table role="presentation" cellpadding="0" cellspacing="0" width="100%" style="margin-bottom:8px;">
+    <tr><td align="center">
+      <a href="${escapeHtml(requestUrl)}" style="display:inline-block;padding:12px 28px;background:#0B3EAF;color:#ffffff;text-decoration:none;border-radius:8px;font-weight:700;font-size:14px;">Open request →</a>
+    </td></tr>
+  </table>`;
+
+  const html = emailShell({
+    title: subject,
+    preheader: approved ? `${taskCode} on ${requestNumber} was approved` : `${taskCode} on ${requestNumber} was sent back for revision`,
+    bodyHtml,
+  });
+
+  return sendMail({ to, subject, text, html });
+}
+
 module.exports = {
   EMAIL_TEMPLATE_VERSION,
   isEmailConfigured,
@@ -1708,6 +1995,10 @@ module.exports = {
   sendGate2ReviewRequestedEmail,
   sendGate2DecisionEmail,
   sendGate2TaskReadyEmail,
+  sendCostAnalysisApprovalRequestEmail,
+  sendCostAnalysisDecisionEmail,
   sendGate2TaskAssignedEmail,
+  sendTaskDueSoonEmail,
+  sendTaskOverdueEmail,
   sendGate3LaunchCompletedEmail,
 };
